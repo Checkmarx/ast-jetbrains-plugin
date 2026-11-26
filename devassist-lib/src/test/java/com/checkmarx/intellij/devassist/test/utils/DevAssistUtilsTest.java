@@ -772,4 +772,23 @@ public class DevAssistUtilsTest {
             assertEquals("/tmp/cx-ignore-list.json", result);
         }
     }
+
+    @Test
+    @DisplayName("getSeverityThreshold returns the configured level in lowercase, or high when missing or invalid")
+    void testGetSeverityThreshold() {
+        GlobalSettingsState state = mock(GlobalSettingsState.class);
+        try (MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class)) {
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+
+            when(state.getDevAssistSeverityThreshold()).thenReturn("CRITICAL");
+            assertEquals("critical", DevAssistUtils.getSeverityThreshold());
+            when(state.getDevAssistSeverityThreshold()).thenReturn("Info");
+            assertEquals("info", DevAssistUtils.getSeverityThreshold());
+
+            when(state.getDevAssistSeverityThreshold()).thenReturn(null);
+            assertEquals("high", DevAssistUtils.getSeverityThreshold());
+            when(state.getDevAssistSeverityThreshold()).thenReturn("not-a-level");
+            assertEquals("high", DevAssistUtils.getSeverityThreshold());
+        }
+    }
 }

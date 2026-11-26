@@ -2,6 +2,7 @@ package com.checkmarx.intellij.devassist.test.configuration;
 
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.devassist.configuration.GlobalScannerController;
+import com.checkmarx.intellij.devassist.configuration.ScannerLifeCycleManager;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
@@ -177,5 +178,51 @@ public class GlobalScannerControllerTest {
         assertTrue(map.containsKey(ScanEngine.SECRETS));
         assertTrue(map.containsKey(ScanEngine.CONTAINERS));
         assertTrue(map.containsKey(ScanEngine.IAC));
+    }
+
+    private ScannerLifeCycleManager openProjectWithLifeCycleManager() {
+        Project project = mock(Project.class);
+        ScannerLifeCycleManager mgr = mock(ScannerLifeCycleManager.class);
+        when(project.getService(ScannerLifeCycleManager.class)).thenReturn(mgr);
+        when(mockProjectManager.getOpenProjects()).thenReturn(new Project[]{project});
+        return mgr;
+    }
+
+    @Test
+    @DisplayName("settingsApplied restarts the scanners of open projects when the severity threshold changes")
+    void settingsApplied_severityThresholdChanged_restartsScanners() {
+        ScannerLifeCycleManager mgr = openProjectWithLifeCycleManager();
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("LOW");
+
+        controller.settingsApplied();
+        controller.settingsApplied();
+
+        verify(mgr, times(1)).restartEnabledScanners(controller);
+        verify(mgr, times(2)).updateFromGlobal(controller);
+    }
+
+    @Test
+    @DisplayName("settingsApplied does not restart scanners when the severity threshold is unchanged")
+    void settingsApplied_severityThresholdUnchanged_doesNotRestartScanners() {
+        ScannerLifeCycleManager mgr = openProjectWithLifeCycleManager();
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+
+        controller.settingsApplied();
+
+        verify(mgr, never()).restartEnabledScanners(any());
+        verify(mgr).updateFromGlobal(controller);
+    }
+
+    @Test
+    @DisplayName("settingsApplied does not restart scanners when the user is not authenticated")
+    void settingsApplied_severityThresholdChangedWhileLoggedOut_doesNotRestartScanners() {
+        ScannerLifeCycleManager mgr = openProjectWithLifeCycleManager();
+        when(mockState.isAuthenticated()).thenReturn(false);
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("MEDIUM");
+
+        controller.settingsApplied();
+
+        verify(mgr, never()).restartEnabledScanners(any());
+        verify(mgr).stopAll();
     }
 }
