@@ -31,4 +31,8 @@ public final class DevAssistScanStateHolder {
     public void updateTimeStamp(String filePath, Long compositeStamp) {
         fileModifiedTimeStamp.put(filePath, compositeStamp);
     }
+
+    public void clear() {
+        fileModifiedTimeStamp.clear();
+    }
 }

@@ -99,6 +99,8 @@ public class GlobalSettingsState implements PersistentStateComponent<GlobalSetti
     private boolean containersRealtime = false;
     private boolean iacRealtime = false;
     private String containersTool = "docker";
+    @Attribute("devAssistSeverityThreshold")
+    private String devAssistSeverityThreshold = DevAssistSeverityThreshold.DEFAULT.name();
     @Attribute("mcpEnabled")
     private boolean mcpEnabled = false;
     @Attribute("mcpStatusChecked")

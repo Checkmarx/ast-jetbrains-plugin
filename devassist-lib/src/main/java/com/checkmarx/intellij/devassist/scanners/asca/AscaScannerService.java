@@ -192,7 +192,8 @@ public class AscaScannerService extends BaseScannerService<ScanResult> {
             }
             try {
                 LOGGER.info(Strings.join("Starting ASCA scan on file: ", virtualFile.getPath()));
-                ScanResult scanResult = scanAscaFile(tempFilePath, ascLatestVersion, agent, DevAssistUtils.getIgnoreFilePath(project));
+                ScanResult scanResult = scanAscaFile(tempFilePath, ascLatestVersion, agent,
+                        DevAssistUtils.getIgnoreFilePath(project), DevAssistUtils.getSeverityThreshold());
                 // Update line numbers for ignored ASCA issues if any exist
                 updateIgnoredFileDataOnLatestResult(tempFilePath, project, uri, agent, ascLatestVersion);
                 handleScanResult(file, scanResult);
@@ -210,9 +211,10 @@ public class AscaScannerService extends BaseScannerService<ScanResult> {
      * Calls the ASCA CLI to scan a file.
      * Consolidated from ASCA command class.
      */
-    private ScanResult scanAscaFile(String path, boolean ascaLatestVersion, String agent, String ignoreFilePath)
+    private ScanResult scanAscaFile(String path, boolean ascaLatestVersion, String agent, String ignoreFilePath,
+                                    String severityThreshold)
             throws IOException, CxException, InterruptedException {
-        return CxWrapperFactory.build().ScanAsca(path, ascaLatestVersion, agent, null);
+        return CxWrapperFactory.build().ScanAsca(path, ascaLatestVersion, agent, null, severityThreshold);
     }
 
     /**
@@ -442,7 +444,8 @@ public class AscaScannerService extends BaseScannerService<ScanResult> {
             IgnoreManager ignoreManager = new IgnoreManager(project);
             if (ignoreManager.hasIgnoredEntries(ScanEngine.ASCA)) {
                 LOGGER.debug("ASCA: Performing full scan to update line numbers for ignored issues");
-                ScanResult fullScanResult = scanAscaFile(tempFilePath, ascLatestVersion, agent, "");
+                // No threshold: ignore entries missing here get deleted
+                ScanResult fullScanResult = scanAscaFile(tempFilePath, ascLatestVersion, agent, "", null);
                 if (fullScanResult.getScanDetails() != null && !fullScanResult.getScanDetails().isEmpty()) {
                     AscaScanResultAdaptor fullScanResultAdaptor = new AscaScanResultAdaptor(fullScanResult, filePath, project, false);
                     ignoreManager.updateLineNumbersForIgnoredEntriesByProblematicLine(fullScanResultAdaptor, filePath);

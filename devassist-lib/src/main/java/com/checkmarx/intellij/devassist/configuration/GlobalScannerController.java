@@ -1,10 +1,13 @@
 package com.checkmarx.intellij.devassist.configuration;
 
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.settings.SettingsListener;
+import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.Service;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
 import lombok.Getter;
@@ -19,9 +22,11 @@ import java.util.stream.Collectors;
  */
 @Service(Service.Level.APP)
 public final class GlobalScannerController implements SettingsListener {
+    private static final Logger LOGGER = Utils.getLogger(GlobalScannerController.class);
     @Getter
     private final Map<ScanEngine, Boolean> scannerStateMap = new EnumMap<>(ScanEngine.class);
     private final Set<String> activeScannerProjectSet = ConcurrentHashMap.newKeySet();
+    private DevAssistSeverityThreshold appliedSeverityThreshold;
 
     /**
      * Get the singleton instance of GlobalScannerController
@@ -43,6 +48,7 @@ public final class GlobalScannerController implements SettingsListener {
                 .connect()
                 .subscribe(SettingsListener.SETTINGS_APPLIED, this);
         this.updateScannerState(state);
+        this.appliedSeverityThreshold = DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold());
     }
 
     /**
@@ -66,10 +72,34 @@ public final class GlobalScannerController implements SettingsListener {
     @Override
     public void settingsApplied() {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
+        boolean severityThresholdChanged;
         synchronized (this) {
             updateScannerState(state);
+            severityThresholdChanged = updateSeverityThreshold(state);
+        }
+        if (severityThresholdChanged && state.isAuthenticated()) {
+            restartEnabledScannersInOpenProjects();
         }
         this.syncAll(state);
+    }
+
+    private boolean updateSeverityThreshold(GlobalSettingsState state) {
+        DevAssistSeverityThreshold threshold = DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold());
+        if (threshold == appliedSeverityThreshold) {
+            return false;
+        }
+        LOGGER.info(String.format("RTS: Severity threshold changed from %s to %s, rescanning.", appliedSeverityThreshold, threshold));
+        appliedSeverityThreshold = threshold;
+        return true;
+    }
+
+    private synchronized void restartEnabledScannersInOpenProjects() {
+        for (Project project : ProjectManager.getInstance().getOpenProjects()) {
+            ScannerLifeCycleManager mgr = project.getService(ScannerLifeCycleManager.class);
+            if (mgr != null) {
+                mgr.restartEnabledScanners(this);
+            }
+        }
     }
 
 

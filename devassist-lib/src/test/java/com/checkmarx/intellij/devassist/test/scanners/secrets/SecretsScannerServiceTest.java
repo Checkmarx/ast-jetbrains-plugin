@@ -2,9 +2,12 @@ package com.checkmarx.intellij.devassist.test.scanners.secrets;
 
 import com.checkmarx.ast.secretsrealtime.SecretsRealtimeResults;
 import com.checkmarx.ast.wrapper.CxWrapper;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.wrapper.CxWrapperFactory;
 import com.checkmarx.intellij.devassist.common.ScanResult;
+import com.checkmarx.intellij.devassist.ignore.IgnoreManager;
 import com.checkmarx.intellij.devassist.scanners.secrets.SecretsScannerService;
+import com.checkmarx.intellij.devassist.telemetry.TelemetryService;
 import com.checkmarx.intellij.devassist.utils.DevAssistUtils;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
 import com.intellij.openapi.project.Project;
@@ -92,7 +95,7 @@ public class SecretsScannerServiceTest {
             when(mockResults.getSecrets()).thenReturn(List.of());
 
             wrapperFactoryStatic.when(CxWrapperFactory::build).thenReturn(mockWrapper);
-            when(mockWrapper.secretsRealtimeScan(anyString(), anyString())).thenReturn(mockResults);
+            when(mockWrapper.secretsRealtimeScan(anyString(), anyString(), any())).thenReturn(mockResults);
 
             // Act
             ScanResult<SecretsRealtimeResults> result = secretsScannerService.scan(mockPsiFile, "test.js");
@@ -165,7 +168,7 @@ public class SecretsScannerServiceTest {
 
             wrapperFactoryStatic.when(CxWrapperFactory::build).thenReturn(mockWrapper);
             try {
-                when(mockWrapper.secretsRealtimeScan(anyString(), anyString()))
+                when(mockWrapper.secretsRealtimeScan(anyString(), anyString(), any()))
                         .thenThrow(new com.checkmarx.ast.wrapper.CxException(1, "scan failed"));
             } catch (Exception e) {
                 throw new RuntimeException(e);
@@ -191,7 +194,7 @@ public class SecretsScannerServiceTest {
 
             wrapperFactoryStatic.when(CxWrapperFactory::build).thenReturn(mockWrapper);
             try {
-                when(mockWrapper.secretsRealtimeScan(anyString(), anyString()))
+                when(mockWrapper.secretsRealtimeScan(anyString(), anyString(), any()))
                         .thenThrow(new IOException("io error"));
             } catch (Exception e) {
                 throw new RuntimeException(e);
@@ -231,5 +234,55 @@ public class SecretsScannerServiceTest {
         assertNotNull(result);
         assertTrue(result.startsWith("app.js-"));
         assertTrue(result.endsWith(".tmp"));
+    }
+
+    private static final String IGNORE_FILE = "/project/.idea/.checkmarxIgnoredTempList";
+
+    private CxWrapper scanWithSeverityThreshold(String persistedThreshold, boolean hasIgnoredEntries) throws Exception {
+        when(mockPsiFile.getName()).thenReturn("test.js");
+        when(mockPsiFile.getProject()).thenReturn(mock(Project.class));
+        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
+             MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class);
+             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
+             MockedStatic<TelemetryService> telemetry = mockStatic(TelemetryService.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class,
+                     (mock, context) -> when(mock.hasIgnoredEntries(any())).thenReturn(hasIgnoredEntries))) {
+            utils.when(() -> DevAssistUtils.getFileContent(mockPsiFile)).thenReturn("file contents");
+            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any(Project.class))).thenReturn(IGNORE_FILE);
+            utils.when(DevAssistUtils::getSeverityThreshold).thenCallRealMethod();
+            GlobalSettingsState state = mock(GlobalSettingsState.class);
+            when(state.getDevAssistSeverityThreshold()).thenReturn(persistedThreshold);
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+            SecretsRealtimeResults results = mock(SecretsRealtimeResults.class);
+            when(results.getSecrets()).thenReturn(List.of());
+            when(mockWrapper.secretsRealtimeScan(anyString(), anyString(), any())).thenReturn(results);
+            factory.when(CxWrapperFactory::build).thenReturn(mockWrapper);
+
+            assertNotNull(secretsScannerService.scan(mockPsiFile, "test.js"));
+        }
+        return mockWrapper;
+    }
+
+    @Test
+    @DisplayName("scan: passes the configured severity threshold in lowercase")
+    void testScan_passesConfiguredSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("INFO", false);
+        verify(wrapper).secretsRealtimeScan(anyString(), eq(IGNORE_FILE), eq("info"));
+    }
+
+    @Test
+    @DisplayName("scan: passes high when the severity threshold setting holds an unknown value")
+    void testScan_passesHighWhenSeverityThresholdInvalid() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("critical,high", false);
+        verify(wrapper).secretsRealtimeScan(anyString(), eq(IGNORE_FILE), eq("high"));
+    }
+
+    @Test
+    @DisplayName("scan: full scan for ignored entries runs without the severity threshold")
+    void testScan_fullScanRunsWithoutSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("MEDIUM", true);
+        verify(wrapper).secretsRealtimeScan(anyString(), eq(IGNORE_FILE), eq("medium"));
+        verify(wrapper).secretsRealtimeScan(anyString(), eq(""));
+        verify(wrapper, never()).secretsRealtimeScan(anyString(), eq(""), any());
     }
 }

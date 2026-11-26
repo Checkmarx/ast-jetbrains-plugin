@@ -4,6 +4,7 @@ import com.checkmarx.ast.wrapper.CxWrapper;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsSensitiveState;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.settings.SettingsListener;
@@ -84,6 +85,10 @@ class RealtimeScannersSettingsComponentTest {
         setField(component, "iacCheckbox", new JBCheckBox());
         setField(component, "containersToolCombo", new ComboBox<>(new String[]{"docker", "podman"}));
         setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"GitHub Copilot", "JetBrains AI Assistant"}));
+        ComboBox<DevAssistSeverityThreshold> severityCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
+        severityCombo.setSelectedItem(DevAssistSeverityThreshold.HIGH);
+        setField(component, "severityThresholdCombo", severityCombo);
+        setField(component, "severityThresholdHint", new JBLabel());
         setField(component, "assistMessageLabel", new com.intellij.ui.components.JBLabel());
         setField(component, "mainPanel", new JPanel());
 
@@ -955,5 +960,49 @@ class RealtimeScannersSettingsComponentTest {
         }
 
         assertEquals("podman", getField(component, "lastNotificationEngine"));
+    }
+
+    @Test
+    void isModified_WhenSeverityThresholdDiffersFromState_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        ComboBox<DevAssistSeverityThreshold> combo = getField(component, "severityThresholdCombo");
+        combo.setSelectedItem(DevAssistSeverityThreshold.CRITICAL);
+
+        assertTrue(component.isModified());
+    }
+
+    @Test
+    void apply_PersistsSelectedSeverityThresholdName() throws Exception {
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getContainersTool()).thenReturn("docker");
+        ComboBox<DevAssistSeverityThreshold> combo = getField(component, "severityThresholdCombo");
+        combo.setSelectedItem(DevAssistSeverityThreshold.INFO);
+        Application mockApp = mockApplicationRunningPooledThreadInline();
+
+        try (MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.apply();
+        }
+
+        verify(mockState).setDevAssistSeverityThreshold("INFO");
+    }
+
+    @Test
+    void reset_SelectsSeverityThresholdFromStateAndShowsIncludedSeverities() throws Exception {
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("CRITICAL");
+        when(mockState.getContainersTool()).thenReturn("docker");
+        Application mockApp = mockApplicationRunningPooledThreadInline();
+
+        try (MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.reset();
+        }
+
+        ComboBox<DevAssistSeverityThreshold> combo = getField(component, "severityThresholdCombo");
+        assertEquals(DevAssistSeverityThreshold.CRITICAL, combo.getSelectedItem());
+        JBLabel hint = getField(component, "severityThresholdHint");
+        assertTrue(hint.getText().contains("report Critical vulnerabilities"), hint.getText());
     }
 }
