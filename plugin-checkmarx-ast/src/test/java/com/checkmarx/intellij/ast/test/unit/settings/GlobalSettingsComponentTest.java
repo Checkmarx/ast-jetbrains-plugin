@@ -872,12 +872,13 @@ class GlobalSettingsComponentTest {
     // ===== shouldShowAssistLink() =====
 
     @Test
-    void shouldShowAssistLink_WhenNotAuthenticated_ReturnsFalse() throws Exception {
+    void shouldShowAssistLink_WhenNotAuthenticated_ReturnsTrue() throws Exception {
+        // Before sign-in no license is known yet; the link opens the AI Assistant and MCP settings
         when(mockState.isAuthenticated()).thenReturn(false);
-        when(mockState.isOneAssistLicenseEnabled()).thenReturn(true);
-        when(mockState.isDevAssistLicenseEnabled()).thenReturn(true);
+        when(mockState.isOneAssistLicenseEnabled()).thenReturn(false);
+        when(mockState.isDevAssistLicenseEnabled()).thenReturn(false);
         boolean result = (boolean) invokePrivate(component, "shouldShowAssistLink", new Class[]{});
-        assertFalse(result);
+        assertTrue(result);
     }
 
     @Test
@@ -951,7 +952,10 @@ class GlobalSettingsComponentTest {
         setField(component, "assistLink", mockLink);
         setField(component, "mainPanel", mainPanel);
 
-        when(mockState.isAuthenticated()).thenReturn(false);
+        // Signed in without a One Assist or Dev Assist license
+        when(mockState.isAuthenticated()).thenReturn(true);
+        when(mockState.isOneAssistLicenseEnabled()).thenReturn(false);
+        when(mockState.isDevAssistLicenseEnabled()).thenReturn(false);
 
         invokePrivate(component, "updateAssistLinkVisibility", new Class[]{});
 
@@ -1382,12 +1386,52 @@ class GlobalSettingsComponentTest {
         verify(mockState).setOneAssistLicenseEnabled(false);
     }
 
-    // ===== closeSettingsDialog() =====
+    // ===== Logout: VS Code cleanup, Settings dialog stays open =====
 
     @Test
-    void closeSettingsDialog_WhenMainPanelHasNoAncestor_DoesNotThrow() throws Exception {
-        setField(component, "mainPanel", new JPanel());
-        assertDoesNotThrow(() -> invokePrivate(component, "closeSettingsDialog", new Class[]{}));
+    void logout_UsesVsCodeCleanup_AndKeepsSettingsDialogOpen() throws Exception {
+        injectAllResetDependencies();
+        MessageBus mockBus = mock(MessageBus.class);
+        SettingsListener mockListener = mock(SettingsListener.class);
+        when(mockBus.syncPublisher(any())).thenReturn(mockListener);
+        setField(component, "messageBus", mockBus);
+        when(mockState.isApiKeyEnabled()).thenReturn(true);
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockSensitiveState.getRefreshToken()).thenReturn("");
+        JButton logoutBtn = (JButton) getFieldValue(component, "logoutButton");
+        invokePrivate(component, "addLogoutListener", new Class[]{});
+        com.intellij.openapi.application.Application mockApp = mock(com.intellij.openapi.application.Application.class);
+
+        try (MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class);
+             MockedConstruction<GlobalSettingsSensitiveState> ignored =
+                     mockConstruction(GlobalSettingsSensitiveState.class);
+             MockedStatic<com.intellij.openapi.ui.Messages> messages = mockStatic(com.intellij.openapi.ui.Messages.class);
+             MockedStatic<com.intellij.openapi.application.ApplicationManager> appMock =
+                     mockStatic(com.intellij.openapi.application.ApplicationManager.class);
+             MockedStatic<com.checkmarx.intellij.devassist.aiagents.AiAgent> agents =
+                     mockStatic(com.checkmarx.intellij.devassist.aiagents.AiAgent.class);
+             MockedStatic<SwingUtilities> swing = mockStatic(SwingUtilities.class)) {
+            bundleMock.when(() -> Bundle.message(any())).thenReturn("Logged out");
+            messages.when(() -> com.intellij.openapi.ui.Messages.showYesNoDialog(
+                    anyString(), anyString(), anyString(), anyString(), any())).thenReturn(com.intellij.openapi.ui.Messages.YES);
+            appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
+            agents.when(() -> com.checkmarx.intellij.devassist.aiagents.AiAgent.logoutFromAllAgentsInBackground(
+                    any(), any())).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+
+            for (java.awt.event.ActionListener l : logoutBtn.getActionListeners()) {
+                l.actionPerformed(new java.awt.event.ActionEvent(logoutBtn, 0, "logout"));
+            }
+
+            // Token Based entries are removed and installed OAuth entries kept (see AiAgent)
+            agents.verify(() -> com.checkmarx.intellij.devassist.aiagents.AiAgent.logoutFromAllAgentsInBackground(
+                    any(), eq("on logout")));
+            agents.verify(() -> com.checkmarx.intellij.devassist.aiagents.AiAgent.uninstallFromAllAgentsInBackground(
+                    any(), any()), never());
+            // The dialog isn't closed: the CxOne Assist page returns to its signed-out view
+            swing.verify(() -> SwingUtilities.getWindowAncestor(any()), never());
+        }
+        verify(mockState).setAuthenticated(false);
+        verify(mockListener, atLeastOnce()).settingsApplied();
     }
 
     // ===== addSectionHeader() / validatePanel() =====
@@ -1642,6 +1686,76 @@ class GlobalSettingsComponentTest {
         verify(mockState).apply(any(GlobalSettingsState.class));
     }
 
+    // ===== First login with an assistant saved before login =====
+
+    /**
+     * Logs in (MCP enabled, status unchanged) with {@code savedAgent} chosen before login and the
+     * given plugins installed; returns whether the first MCP install was scheduled.
+     */
+    private boolean firstLoginWithSavedChoice(String savedAgent, boolean copilotInstalled, boolean aiInstalled)
+            throws Exception {
+        GlobalSettingsState mockSt = setupCompleteAuthDependencies(true, true, true);
+        when(mockState.isAiAgentChosenBeforeLogin()).thenReturn(true);
+        when(mockState.getAiAgent()).thenReturn(savedAgent);
+        when(mockState.getMcpAuthMode()).thenReturn("OAUTH");
+        com.checkmarx.intellij.ast.service.StateService mockStateService =
+                mock(com.checkmarx.intellij.ast.service.StateService.class);
+
+        try (MockedStatic<com.checkmarx.intellij.common.commands.TenantSetting> tsMock =
+                     mockStatic(com.checkmarx.intellij.common.commands.TenantSetting.class);
+             MockedStatic<GlobalSettingsState> gsMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<com.checkmarx.intellij.ast.service.StateService> ssMock =
+                     mockStatic(com.checkmarx.intellij.ast.service.StateService.class);
+             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService> installMock =
+                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.class);
+             MockedStatic<com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration> aiAssistantMock =
+                     mockStatic(com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration.class);
+             MockedStatic<com.checkmarx.intellij.devassist.aiagents.copilot.CopilotIntegration> copilotMock =
+                     mockStatic(com.checkmarx.intellij.devassist.aiagents.copilot.CopilotIntegration.class);
+             MockedConstruction<GlobalSettingsSensitiveState> ignored = mockConstruction(GlobalSettingsSensitiveState.class);
+             MockedConstruction<com.checkmarx.intellij.ast.ui.WelcomeDialog> wdMock =
+                     mockConstruction(com.checkmarx.intellij.ast.ui.WelcomeDialog.class)) {
+            tsMock.when(() -> com.checkmarx.intellij.common.commands.TenantSetting.isAiMcpServerEnabled(any(), any()))
+                    .thenReturn(true);
+            gsMock.when(GlobalSettingsState::getInstance).thenReturn(mockSt);
+            ssMock.when(com.checkmarx.intellij.ast.service.StateService::getInstance).thenReturn(mockStateService);
+            doNothing().when(mockStateService).pruneStaleCustomStates();
+            aiAssistantMock.when(() -> com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration
+                    .isAiAssistantAvailable(any())).thenReturn(aiInstalled);
+            copilotMock.when(() -> com.checkmarx.intellij.devassist.aiagents.copilot.CopilotIntegration
+                    .isCopilotAvailable(any())).thenReturn(copilotInstalled);
+
+            invokePrivate(component, "completeAuthenticationSetup", new Class[]{String.class}, "api-key");
+
+            boolean[] scheduled = {true};
+            try {
+                installMock.verify(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
+                        .newConfiguredHandoff(any(), any(), anyLong()));
+            } catch (org.mockito.exceptions.base.MockitoAssertionError notCalled) {
+                scheduled[0] = false;
+            }
+            // The saved choice and mode are never replaced by automatic selection
+            verify(mockState, never()).setAiAgent(any());
+            verify(mockState, never()).setMcpAuthMode(any());
+            verify(mockState).apply(argThat(saved -> saved.isAiAgentChosenBeforeLogin()
+                    && savedAgent.equals(saved.getAiAgent()) && "OAUTH".equals(saved.getMcpAuthMode())));
+            verify(mockState, never()).setAiAgentChosenBeforeLogin(false);
+            return scheduled[0];
+        }
+    }
+
+    @Test
+    void firstLogin_SavedAiAssistantMissing_CopilotInstalled_KeepsChoiceAndSkipsMcpSetup() throws Exception {
+        assertFalse(firstLoginWithSavedChoice("JETBRAINS_AI_ASSISTANT", true, false),
+                "no automatic MCP setup for the missing assistant; any working entry is left alone");
+    }
+
+    @Test
+    void firstLogin_SavedCopilotInstalled_FirstInstallUsesTheSavedChoice() throws Exception {
+        assertTrue(firstLoginWithSavedChoice("GITHUB_COPILOT", true, true),
+                "the first install runs for the saved assistant (and its saved mode)");
+    }
+
     @Test
     void completeAuthenticationSetup_WhenMcpCheckThrows_ContinuesWithFalseMcp() throws Exception {
         GlobalSettingsState mockSt = setupCompleteAuthDependencies(true, false, false);
@@ -1828,12 +1942,15 @@ class GlobalSettingsComponentTest {
 
             appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
             doNothing().when(mockApp).invokeLater(any());
+            // Covers the token install path explicitly (the default mode is OAuth)
+            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
             mcpMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.installForCopilot(any()))
                    .thenReturn(Boolean.TRUE);
             bundleMock.when(() -> Bundle.message(any())).thenReturn("msg");
 
             assertDoesNotThrow(() ->
-                    invokePrivate(component, "installMcpAsync", new Class[]{String.class}, "api-key"));
+                    invokePrivate(component, "installMcpAsync", new Class[]{String.class, long.class}, "api-key",
+                            com.checkmarx.intellij.devassist.aiagents.AiAgent.currentMcpSession()));
         }
     }
 
@@ -1850,12 +1967,15 @@ class GlobalSettingsComponentTest {
 
             appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
             doNothing().when(mockApp).invokeLater(any());
+            // Covers the token install path explicitly (the default mode is OAuth)
+            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
             mcpMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.installForCopilot(any()))
                    .thenReturn(Boolean.FALSE);
             bundleMock.when(() -> Bundle.message(any())).thenReturn("msg");
 
             assertDoesNotThrow(() ->
-                    invokePrivate(component, "installMcpAsync", new Class[]{String.class}, "refresh-token"));
+                    invokePrivate(component, "installMcpAsync", new Class[]{String.class, long.class}, "refresh-token",
+                            com.checkmarx.intellij.devassist.aiagents.AiAgent.currentMcpSession()));
         }
     }
 
@@ -1872,12 +1992,15 @@ class GlobalSettingsComponentTest {
 
             appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
             doNothing().when(mockApp).invokeLater(any());
+            // Covers the token install path explicitly (the default mode is OAuth)
+            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
             mcpMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.installForCopilot(any()))
                    .thenThrow(new RuntimeException("install error"));
             bundleMock.when(() -> Bundle.message(any())).thenReturn("msg");
 
             assertDoesNotThrow(() ->
-                    invokePrivate(component, "installMcpAsync", new Class[]{String.class}, "api-key"));
+                    invokePrivate(component, "installMcpAsync", new Class[]{String.class, long.class}, "api-key",
+                            com.checkmarx.intellij.devassist.aiagents.AiAgent.currentMcpSession()));
         }
     }
 

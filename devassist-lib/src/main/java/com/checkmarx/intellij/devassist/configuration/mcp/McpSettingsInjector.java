@@ -2,22 +2,46 @@ package com.checkmarx.intellij.devassist.configuration.mcp;
 
 import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.Utils;
+import com.intellij.ide.plugins.PluginManager;
+import com.intellij.openapi.extensions.PluginDescriptor;
+import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.intellij.openapi.diagnostic.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.attribute.*;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.regex.Pattern;
 
 public final class McpSettingsInjector {
     private static final Logger LOG = Logger.getInstance(McpSettingsInjector.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectReader STRICT_CONFIG_READER = MAPPER
+            .readerFor(new TypeReference<Map<String, Object>>() {
+            })
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private static final String FALLBACK_BASE = "https://ast-master-components.dev.cxast.net";
+    /** Predefined Checkmarx One OAuth client for MCP (as in VS Code). */
+    static final String OAUTH_CLIENT_ID = "cx-mcp-client";
+    private static final Pattern TENANT_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
     private McpSettingsInjector() {
     }
@@ -36,6 +60,20 @@ public final class McpSettingsInjector {
             LOG.info("Installed/updated Checkmarx MCP for Copilot at: " + cfg);
         } else {
             LOG.debug("MCP config unchanged at: " + cfg);
+        }
+        return changed;
+    }
+
+    /** No headers, so Copilot runs OAuth itself; the credential only derives the tenant and is never written. */
+    public static boolean installForCopilotOAuth(String credential) throws Exception {
+        String mcpUrl = getOAuthMCPUrl(credential);
+        Path cfg = resolveCopilotMcpConfigPath();
+
+        boolean changed = mergeCopilotServerEntry(cfg, copilotOAuthEntry(mcpUrl));
+        if (changed) {
+            LOG.info("Installed/updated Checkmarx MCP (OAuth) for Copilot at: " + cfg);
+        } else {
+            LOG.debug("MCP (OAuth) config unchanged at: " + cfg);
         }
         return changed;
     }
@@ -93,7 +131,22 @@ public final class McpSettingsInjector {
 
     /* ---------- Path resolution ---------- */
 
+    /** Test-only replacements for the real config files; always null in the IDE. */
+    private static volatile Path copilotConfigOverride;
+    private static volatile Path aiAssistantConfigOverride;
+
+    /** Points both configs at test files, or back at the real ones with nulls. */
+    @TestOnly
+    static void overrideConfigPathsForTests(@Nullable Path copilot, @Nullable Path aiAssistant) {
+        copilotConfigOverride = copilot;
+        aiAssistantConfigOverride = aiAssistant;
+    }
+
     private static Path resolveCopilotMcpConfigPath() {
+        Path override = copilotConfigOverride;
+        if (override != null) {
+            return override;
+        }
         String os = System.getProperty("os.name").toLowerCase(Locale.ENGLISH);
         String home = System.getProperty("user.home");
 
@@ -121,6 +174,10 @@ public final class McpSettingsInjector {
      * IDE's default registry value for {@code llm.mcp.client.global.mcp.json.path}.
      */
     private static Path resolveAiAssistantMcpConfigPath() {
+        Path override = aiAssistantConfigOverride;
+        if (override != null) {
+            return override;
+        }
         String home = System.getProperty("user.home");
         return Path.of(home, ".ai", "mcp", "mcp.json");
     }
@@ -131,16 +188,34 @@ public final class McpSettingsInjector {
         if (issuer == null || issuer.isBlank()) return FALLBACK_BASE;
         try {
             String host = URI.create(issuer).getHost();
-            if (host != null && host.contains("iam.")) {
-                host = host.replace("iam", "ast");
-                return "https://" + host;
-            } else if (host != null && !host.isBlank()) {
-                return "https://" + host;
+            if (host != null && !host.isBlank()) {
+                return astBaseUrl(host);
             }
         } catch (Exception e) {
             LOG.warn("Could not derive AST base URL from issuer: " + issuer, e);
         }
         return FALLBACK_BASE;
+    }
+
+    private static String astBaseUrl(String issuerHost) {
+        String host = issuerHost.contains("iam.") ? issuerHost.replace("iam", "ast") : issuerHost;
+        return "https://" + host;
+    }
+
+    /** The issuer's host if it is an absolute http(s) URL with a valid host, else null. */
+    private static String strictIssuerHost(String issuer) {
+        if (issuer == null || issuer.isBlank()) return null;
+        try {
+            URI uri = new URI(issuer.trim());
+            String scheme = uri.getScheme();
+            if (!uri.isAbsolute() || !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))) {
+                return null;
+            }
+            String host = uri.getHost(); // null when the authority isn't a valid host name
+            return host == null || host.isBlank() ? null : host;
+        } catch (URISyntaxException e) {
+            return null;
+        }
     }
 
     private static String tryExtractIssuer(String rawToken) {
@@ -161,12 +236,31 @@ public final class McpSettingsInjector {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static boolean mergeCheckmarxServer(Path configPath, String url, String token) throws Exception {
-        Map<String, Object> root = readJson(configPath);
-        Map<String, Object> servers = (Map<String, Object>) root
-                .getOrDefault("servers", new LinkedHashMap<>());
+    /** Tenant (Keycloak realm) from {@code .../auth/realms/<tenant>}, or null. */
+    private static String tryExtractTenantFromIssuer(String issuer) {
+        if (issuer == null || issuer.isBlank()) return null;
+        try {
+            String path = URI.create(issuer).getPath();
+            if (path == null) return null;
+            String marker = "/realms/";
+            int idx = path.indexOf(marker);
+            if (idx < 0) return null;
+            String tenant = path.substring(idx + marker.length());
+            int slash = tenant.indexOf('/');
+            if (slash >= 0) tenant = tenant.substring(0, slash);
+            // The tenant becomes a URL path segment, so only plain realm-name characters are accepted
+            return TENANT_PATTERN.matcher(tenant).matches() ? tenant : null;
+        } catch (Exception e) {
+            LOG.warn("Could not derive tenant from issuer", e);
+            return null;
+        }
+    }
 
+    private static boolean mergeCheckmarxServer(Path configPath, String url, String token) throws Exception {
+        return mergeCopilotServerEntry(configPath, copilotTokenEntry(url, token));
+    }
+
+    static Map<String, Object> copilotTokenEntry(String url, String token) {
         Map<String, Object> headers = new LinkedHashMap<>();
         headers.put("cx-origin", Constants.JET_BRAINS_AGENT_NAME);
         headers.put("Authorization", token);
@@ -176,75 +270,36 @@ public final class McpSettingsInjector {
         Map<String, Object> requestInit = new LinkedHashMap<>();
         requestInit.put("headers", headers);
         serverEntry.put("requestInit", requestInit);
-
-        String mcpServerKey = getMCPServerKey();
-
-        Map<String, Object> existing = (Map<String, Object>) servers.get(mcpServerKey);
-        boolean changed = !Objects.equals(existing, serverEntry);
-
-        if (!changed) {
-            return false;
-        }
-
-        servers.put(mcpServerKey, serverEntry);
-        root.put("servers", servers);
-
-        Files.createDirectories(configPath.getParent());
-        Files.writeString(configPath,
-                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
-        return true;
+        return serverEntry;
     }
 
-    @SuppressWarnings("unchecked")
-    private static boolean removeCheckmarxServer(Path configPath) throws Exception {
-        if (!Files.exists(configPath)) return false;
+    /** The VS Code extension's OAuth template; the predefined client avoids Dynamic Client Registration. */
+    static Map<String, Object> copilotOAuthEntry(String url) {
+        Map<String, Object> oauth = new LinkedHashMap<>();
+        oauth.put("clientId", OAUTH_CLIENT_ID);
+        Map<String, Object> serverEntry = new LinkedHashMap<>();
+        serverEntry.put("type", "http");
+        serverEntry.put("url", url);
+        serverEntry.put("oauth", oauth);
+        return serverEntry;
+    }
 
-        Map<String, Object> root = readJson(configPath);
-        Object serversObj = root.get("servers");
-        if (!(serversObj instanceof Map)) return false;
+    /** Replaces any previous Checkmarx entry (token or OAuth), leaving other servers untouched. */
+    static boolean mergeCopilotServerEntry(Path configPath, Map<String, Object> serverEntry) throws Exception {
+        return updateCheckmarxEntry(configPath, readConfig(configPath, "servers"), getMCPServerKey(), serverEntry);
+    }
 
-        String mcpServerKey = getMCPServerKey();
-
-        Map<String, Object> servers = (Map<String, Object>) serversObj;
-        boolean removed = servers.remove(mcpServerKey) != null;
-        if (!removed) {
-            return false;
-        }
-
-        root.put("servers", servers);
-        Files.writeString(configPath,
-                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
-        return true;
+    static boolean removeCheckmarxServer(Path configPath) throws Exception {
+        return updateCheckmarxEntry(configPath, readConfig(configPath, "servers"), getMCPServerKey(), null);
     }
 
     /**
      * Merges the Checkmarx server entry using the standard MCP client {@code mcpServers} schema
-     * (flat {@code headers} map, no {@code requestInit} wrapper) used by AI Assistant's built-in
-     * MCP client rather than Copilot's bespoke {@code servers} schema.
+     * (flat {@code headers} map, no {@code requestInit} wrapper) used by AI Assistant.
      */
-    @SuppressWarnings("unchecked")
-    private static boolean mergeCheckmarxServerStandardSchema(Path configPath, String url, String token) throws Exception {
-        Map<String, Object> root = readJson(configPath, "mcpServers");
-        Map<String, Object> servers = (Map<String, Object>) root
-                .getOrDefault("mcpServers", new LinkedHashMap<>());
-
-        Map<String, Object> serverEntry = getServerEntryWithHeader(url, token);
-        String mcpServerKey = getMCPServerKey();
-
-        Map<String, Object> existing = (Map<String, Object>) servers.get(mcpServerKey);
-        boolean changed = !Objects.equals(existing, serverEntry);
-
-        if (!changed) {
-            return false;
-        }
-
-        servers.put(mcpServerKey, serverEntry);
-        root.put("mcpServers", servers);
-
-        Files.createDirectories(configPath.getParent());
-        Files.writeString(configPath,
-                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
-        return true;
+    static boolean mergeCheckmarxServerStandardSchema(Path configPath, String url, String token) throws Exception {
+        return updateCheckmarxEntry(configPath, readConfig(configPath, "mcpServers"), getMCPServerKey(),
+                getServerEntryWithHeader(url, token));
     }
 
     /**
@@ -266,60 +321,144 @@ public final class McpSettingsInjector {
         return serverEntry;
     }
 
-    @SuppressWarnings("unchecked")
-    private static boolean removeCheckmarxServerStandardSchema(Path configPath) throws Exception {
-        if (!Files.exists(configPath)) return false;
+    static boolean removeCheckmarxServerStandardSchema(Path configPath) throws Exception {
+        return updateCheckmarxEntry(configPath, readConfig(configPath, "mcpServers"), getMCPServerKey(), null);
+    }
 
-        Map<String, Object> root = readJson(configPath, "mcpServers");
-        Object serversObj = root.get("mcpServers");
-        if (!(serversObj instanceof Map)) return false;
-
-        String mcpServerKey = getMCPServerKey();
-
-        Map<String, Object> servers = (Map<String, Object>) serversObj;
-        boolean removed = servers.remove(mcpServerKey) != null;
-        if (!removed) {
+    private static boolean updateCheckmarxEntry(Path path, LoadedConfig config, String key,
+                                                @Nullable Object entry) throws IOException {
+        Map<String, Object> updated = servers(config.root, config.rootKey);
+        Map<String, Object> installed = servers(config.diskRoot, config.rootKey);
+        if (Objects.equals(updated.get(key), entry) && Objects.equals(installed.get(key), entry)) {
             return false;
         }
 
-        root.put("mcpServers", servers);
-        Files.writeString(configPath,
-                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
+        Map<String, Object> result = new LinkedHashMap<>(updated);
+        if (entry == null) {
+            result.remove(key);
+        } else {
+            result.put(key, entry);
+        }
+        config.root.put(config.rootKey, result);
+        Files.createDirectories(path.getParent());
+        writeConfig(path, config);
         return true;
     }
 
-    private static Map<String, Object> readJson(Path path, String rootKey) {
-        if (!Files.exists(path)) return new LinkedHashMap<>(Collections.singletonMap(rootKey, new LinkedHashMap<>()));
-        try {
-            String content = stripLineComments(Files.readString(path));
-            Map<String, Object> map =
-                    MAPPER.readValue(content, new TypeReference<Map<String, Object>>() {
-                    });
-            return (map == null || map.isEmpty())
-                    ? new LinkedHashMap<>(Collections.singletonMap(rootKey, new LinkedHashMap<>()))
-                    : map;
-        } catch (Exception e) {
-            LOG.warn("Failed to read existing MCP config, starting fresh", e);
-            return new LinkedHashMap<>(Collections.singletonMap(rootKey, new LinkedHashMap<>()));
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> servers(Map<String, Object> root, String rootKey) {
+        Object value = root.get(rootKey);
+        return value == null ? Collections.emptyMap() : (Map<String, Object>) value;
+    }
+
+    /** The document being updated and the separately parsed config currently installed on disk. */
+    private static final class LoadedConfig {
+        final String rootKey;
+        final Map<String, Object> root;
+        final Map<String, Object> diskRoot;
+        final @Nullable String unsavedText;
+
+        LoadedConfig(String rootKey, Map<String, Object> root, Map<String, Object> diskRoot,
+                     @Nullable String unsavedText) {
+            this.rootKey = rootKey;
+            this.root = root;
+            this.diskRoot = diskRoot;
+            this.unsavedText = unsavedText;
         }
     }
 
-    private static Map<String, Object> readJson(Path path) {
-        if (!Files.exists(path)) return emptyServersRoot();
+    private static LoadedConfig readConfig(Path path, String rootKey) throws McpConfigUnreadableException {
+        String unsaved = McpConfigIdeSync.unsavedText(path);
+        Map<String, Object> updated = unsaved == null ? null : parseConfig(path, rootKey, unsaved, true);
+        Map<String, Object> installed = readDiskConfig(path, rootKey);
+        return new LoadedConfig(rootKey, updated == null ? installed : updated, installed, unsaved);
+    }
+
+    private static Map<String, Object> readDiskConfig(Path path, String rootKey) throws McpConfigUnreadableException {
+        if (!Files.exists(path)) {
+            return emptyRoot(rootKey);
+        }
+        String text;
         try {
-            String content = stripLineComments(Files.readString(path));
-            Map<String, Object> map =
-                    MAPPER.readValue(content, new TypeReference<Map<String, Object>>() {
-                    });
-            return (map == null || map.isEmpty()) ? emptyServersRoot() : map;
-        } catch (Exception e) {
-            LOG.warn("Failed to read existing Copilot MCP config, starting fresh", e);
-            return emptyServersRoot();
+            text = Files.readString(path);
+        } catch (IOException | UncheckedIOException | SecurityException e) {
+            throw new McpConfigUnreadableException(path, "could not be read", e);
+        }
+        return parseConfig(path, rootKey, text, false);
+    }
+
+    /**
+     * Throws on invalid JSON in the editor buffer or file instead of merging: rewriting it would lose
+     * content, so the file is left unchanged.
+     */
+    private static Map<String, Object> parseConfig(Path path, String rootKey, String text, boolean unsaved)
+            throws McpConfigUnreadableException {
+        String content = stripLineComments(text);
+        if (content.isBlank()) {
+            return emptyRoot(rootKey);
+        }
+
+        String source = unsaved ? "has unsaved changes in the IDE that are" : "is";
+        String fix = unsaved ? ". Save valid JSON or revert the unsaved changes, then try again" : "";
+        Map<String, Object> map;
+        try {
+            // One JSON object only: trailing content and duplicate keys would be silently dropped on rewrite.
+            map = STRICT_CONFIG_READER.readValue(content);
+        } catch (JsonProcessingException e) {
+            // Not chained: Jackson's message can quote file content, including other servers' credentials.
+            JsonLocation location = e.getLocation();
+            String reason = location == null
+                    ? source + " not valid JSON"
+                    : source + " not valid JSON (line " + location.getLineNr() + ", column " + location.getColumnNr() + ")";
+            throw new McpConfigUnreadableException(path, reason + fix, null);
+        }
+        if (map == null || map.isEmpty()) return emptyRoot(rootKey);
+        Object servers = map.get(rootKey);
+        if (servers != null && !(servers instanceof Map)) {
+            throw new McpConfigUnreadableException(path,
+                    (unsaved ? "has unsaved changes in the IDE with" : "has")
+                            + " a \"" + rootKey + "\" value that is not a JSON object" + fix, null);
+        }
+        return map;
+    }
+
+    /** Temp file + move, so readers never see a half-written config; then syncs the IDE's copy. */
+    private static void writeConfig(Path path, LoadedConfig config) throws IOException {
+        writeAtomically(path, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(config.root));
+        McpConfigIdeSync.afterWrite(path, config.unsavedText);
+    }
+
+    private static void writeAtomically(Path path, String content) throws IOException {
+        Path temp = path.resolveSibling("." + path.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        try {
+            Files.writeString(temp, content);
+            copyPosixPermissions(path, temp);
+            try {
+                Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException | AccessDeniedException e) {
+                // No atomic replace here, or (on Windows) another process holds the file open: write in place.
+                LOG.debug("Atomic replace of " + path + " not possible (" + e.getClass().getSimpleName() + "); writing in place");
+                Files.writeString(path, content);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 
-    private static Map<String, Object> emptyServersRoot() {
-        return new LinkedHashMap<>(Collections.singletonMap("servers", new LinkedHashMap<>()));
+    /** Keeps the config's POSIX permissions (it may hold a token) on the file replacing it. */
+    private static void copyPosixPermissions(Path from, Path to) throws IOException {
+        if (!from.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            return;
+        }
+        try {
+            Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from));
+        } catch (NoSuchFileException e) {
+            // A new config: the default permissions apply.
+        }
+    }
+
+    private static Map<String, Object> emptyRoot(String rootKey) {
+        return new LinkedHashMap<>(Collections.singletonMap(rootKey, new LinkedHashMap<>()));
     }
 
     private static String stripLineComments(String s) {
@@ -333,14 +472,33 @@ public final class McpSettingsInjector {
         return resolveCopilotMcpConfigPath();
     }
 
+    static final String CHECKMARX_PLUGIN_ID = "com.checkmarx.checkmarx-ast-jetbrains-plugin";
+    static final String DEVASSIST_PLUGIN_ID = "com.checkmarx.devassist-jetbrains-plugin";
+    static final String DEVASSIST_SERVER_KEY = "Checkmarx Developer Assist";
+
     /**
-     * Get mcp server key to register in mcp.json for connection details
-     *
-     * @return plugin-specific mcp server key
+     * The mcp.json server name for this product, decided by the plugin that loaded this class, so
+     * it is right from startup, before the tool window sets {@code PluginContext}.
      */
-    private static String getMCPServerKey() {
-        String name = Utils.getPluginDisplayName();
+    static String getMCPServerKey() {
+        String owner = owningPluginId();
+        if (DEVASSIST_PLUGIN_ID.equals(owner)) {
+            return DEVASSIST_SERVER_KEY;
+        }
+        if (CHECKMARX_PLUGIN_ID.equals(owner)) {
+            return Constants.TOOL_WINDOW_ID;
+        }
+        String name = Utils.getPluginDisplayName(); // no plugin registry, e.g. plain unit tests
         return name != null && !name.isBlank() ? name : Constants.TOOL_WINDOW_ID;
+    }
+
+    private static @Nullable String owningPluginId() {
+        try {
+            PluginDescriptor owner = PluginManager.getPluginByClass(McpSettingsInjector.class);
+            return owner != null ? owner.getPluginId().getIdString() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**
@@ -353,6 +511,98 @@ public final class McpSettingsInjector {
         String issuer = tryExtractIssuer(token);
         String baseUrl = deriveBaseUrlFromIssuer(issuer);
         return baseUrl + "/api/security-mcp/mcp";
+    }
+
+    /** Never falls back to a default host, which would send the user to the wrong sign-in page. */
+    public static String getOAuthMCPUrl(String credential) {
+        String issuer = tryExtractIssuer(credential);
+        String host = strictIssuerHost(issuer);
+        String tenant = host == null ? null : tryExtractTenantFromIssuer(issuer);
+        if (host == null || tenant == null) {
+            throw new McpOAuthTenantUnresolvedException();
+        }
+        return astBaseUrl(host) + "/api/security-mcp/mcp/" + tenant;
+    }
+
+    /** What kind of Checkmarx entry Copilot's MCP config currently holds. */
+    public enum CopilotEntryKind {
+        NONE,
+        /** Sends an {@code Authorization} header (in either header format). */
+        TOKEN,
+        /** Any other Checkmarx entry (OAuth template or URL-only); never given a credential. */
+        OAUTH
+    }
+
+    /** Reads (never changes) Copilot's config, to keep an existing Token Based install on upgrade. */
+    @SuppressWarnings("unchecked")
+    public static CopilotEntryKind findCopilotCheckmarxEntry() throws McpConfigUnreadableException {
+        Map<String, Object> root = readDiskConfig(resolveCopilotMcpConfigPath(), "servers");
+        Object entry = servers(root, "servers").get(getMCPServerKey());
+        if (entry == null) return CopilotEntryKind.NONE;
+        if (!(entry instanceof Map)) return CopilotEntryKind.OAUTH; // carries no header, so no token
+        Map<String, Object> server = (Map<String, Object>) entry;
+        Object requestInit = server.get("requestInit");
+        boolean token = hasAuthorizationHeader(requestInit instanceof Map ? ((Map<String, Object>) requestInit).get("headers") : null)
+                || hasAuthorizationHeader(server.get("headers"));
+        return token ? CopilotEntryKind.TOKEN : CopilotEntryKind.OAUTH;
+    }
+
+    /**
+     * On logout: removes the entry unless the one on disk is credential-free OAuth. Decided from the
+     * file, never from the saved mode, so a Token Based entry is always removed.
+     */
+    public static boolean uninstallTokenEntryFromCopilot() throws Exception {
+        Path path = resolveCopilotMcpConfigPath();
+        LoadedConfig config = readConfig(path, "servers");
+        String key = getMCPServerKey();
+        Object installed = servers(config.diskRoot, config.rootKey).get(key);
+        Object edited = servers(config.root, config.rootKey).get(key);
+        boolean installedOAuth = isCredentialFreeCopilotEntry(installed);
+        if ((installed != null && !installedOAuth) || (edited != null && !isCredentialFreeCopilotEntry(edited))) {
+            // A deleted or OAuth-looking editor entry must not hide a token still on disk.
+            // If disk already has OAuth, keep that entry while clearing the editor's stale token.
+            return updateCheckmarxEntry(path, config, key, installedOAuth ? installed : null);
+        }
+        if (installedOAuth) {
+            LOG.info("Kept the Checkmarx OAuth MCP entry for Copilot on logout (it holds no credential)");
+        }
+        return false;
+    }
+
+    /** A URL and no Authorization header in either supported header map. */
+    @SuppressWarnings("unchecked")
+    private static boolean isCredentialFreeCopilotEntry(@Nullable Object entry) {
+        if (!(entry instanceof Map)) return false;
+        Map<String, Object> server = (Map<String, Object>) entry;
+        if (!(server.get("url") instanceof String)) return false;
+        Object requestInit = server.get("requestInit");
+        if (requestInit != null && !(requestInit instanceof Map)) return false;
+        return !hasAuthorizationKey(requestInit == null ? null : ((Map<String, Object>) requestInit).get("headers"))
+                && !hasAuthorizationKey(server.get("headers"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean hasAuthorizationKey(Object headers) {
+        if (headers == null) return false;
+        if (!(headers instanceof Map)) return true; // unexpected shape: don't assume it is credential-free
+        for (String key : ((Map<String, Object>) headers).keySet()) {
+            if ("authorization".equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean hasAuthorizationHeader(Object headers) {
+        if (!(headers instanceof Map)) return false;
+        for (Map.Entry<String, Object> header : ((Map<String, Object>) headers).entrySet()) {
+            if ("authorization".equalsIgnoreCase(header.getKey())
+                    && header.getValue() instanceof String && !((String) header.getValue()).isBlank()) {
+                return true;
+            }
+        }
+        return false;
     }
 }
 

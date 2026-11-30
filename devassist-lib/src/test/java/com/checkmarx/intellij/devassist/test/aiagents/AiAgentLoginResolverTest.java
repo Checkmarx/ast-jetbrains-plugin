@@ -253,4 +253,116 @@ class AiAgentLoginResolverTest {
             assertEquals(AiAgent.GITHUB_COPILOT, resolution.getAgent());
         }
     }
+    // ===== Scenario: assistant saved explicitly on the signed-out settings page =====
+
+    /** Real settings with {@code agent} saved before login (and the explicit-choice flag set). */
+    private static GlobalSettingsState chosenBeforeLogin(AiAgent agent) {
+        GlobalSettingsState state = new GlobalSettingsState();
+        state.setAiAgent(agent.name());
+        state.setMcpAuthMode("TOKEN");
+        state.setAiAgentChosenBeforeLogin(true);
+        return state;
+    }
+
+    @Test
+    @DisplayName("Chosen before login and installed -> kept even when another assistant ranks higher")
+    void chosenBeforeLogin_Installed_IsKept() {
+        GlobalSettingsState state = chosenBeforeLogin(AiAgent.GITHUB_COPILOT);
+        try (MockedStatic<AiAgent> agentMock = mockStatic(AiAgent.class, CALLS_REAL_METHODS)) {
+            agentMock.when(() -> AiAgent.installedAgents(any()))
+                    .thenReturn(List.of(AiAgent.GITHUB_COPILOT, AiAgent.JETBRAINS_AI_ASSISTANT));
+            agentMock.when(AiAgent::preferenceOrder)
+                    .thenReturn(List.of(AiAgent.JETBRAINS_AI_ASSISTANT, AiAgent.GITHUB_COPILOT));
+
+            AiAgentResolution resolution = AiAgentLoginResolver.resolve(null, state);
+
+            assertEquals(AiAgent.GITHUB_COPILOT, resolution.getAgent());
+            assertNull(resolution.getNoticeMessage());
+            assertFalse(resolution.isMcpSetupSkipped());
+        }
+        assertEquals("GITHUB_COPILOT", state.getAiAgent());
+        assertEquals("TOKEN", state.getMcpAuthMode(), "the saved auth mode is kept");
+        assertTrue(state.isAiAgentChosenBeforeLogin(), "used on subsequent sign-ins too");
+    }
+
+    @Test
+    @DisplayName("Chosen before login, missing, the other assistant installed -> choice kept, install explained, MCP setup skipped")
+    void chosenBeforeLogin_MissingOtherInstalled_KeptAndSkipped() {
+        GlobalSettingsState state = chosenBeforeLogin(AiAgent.JETBRAINS_AI_ASSISTANT);
+        try (MockedStatic<AiAgent> agentMock = mockStatic(AiAgent.class, CALLS_REAL_METHODS);
+             MockedStatic<Utils> utilsMock = mockStatic(Utils.class, CALLS_REAL_METHODS)) {
+            agentMock.when(() -> AiAgent.installedAgents(any())).thenReturn(List.of(AiAgent.GITHUB_COPILOT));
+            agentMock.when(AiAgent::preferenceOrder)
+                    .thenReturn(List.of(AiAgent.JETBRAINS_AI_ASSISTANT, AiAgent.GITHUB_COPILOT));
+            utilsMock.when(Utils::getPluginDisplayName).thenReturn("Test Plugin");
+
+            AiAgentResolution resolution = AiAgentLoginResolver.resolve(null, state);
+
+            assertEquals(AiAgent.JETBRAINS_AI_ASSISTANT, resolution.getAgent(), "not auto-switched to Copilot");
+            assertTrue(resolution.isMcpSetupSkipped());
+            assertTrue(resolution.getNoticeMessage().contains("JetBrains AI Assistant is selected"), resolution.getNoticeMessage());
+            assertTrue(resolution.getNoticeMessage().contains("Settings > Plugins > Marketplace"), resolution.getNoticeMessage());
+            assertTrue(resolution.getNoticeMessage().contains("left unchanged"), resolution.getNoticeMessage());
+            assertNotNull(resolution.getNoticeTitle());
+        }
+        assertEquals("JETBRAINS_AI_ASSISTANT", state.getAiAgent(), "the saved choice is kept");
+        assertEquals("TOKEN", state.getMcpAuthMode());
+        assertTrue(state.isAiAgentChosenBeforeLogin());
+    }
+
+    @Test
+    @DisplayName("Chosen before login, neither assistant installed -> choice kept (not the version default), MCP setup skipped")
+    void chosenBeforeLogin_NeitherInstalled_KeptAndSkipped() {
+        GlobalSettingsState state = chosenBeforeLogin(AiAgent.GITHUB_COPILOT);
+        try (MockedStatic<AiAgent> agentMock = mockStatic(AiAgent.class, CALLS_REAL_METHODS);
+             MockedStatic<Utils> utilsMock = mockStatic(Utils.class, CALLS_REAL_METHODS)) {
+            agentMock.when(() -> AiAgent.installedAgents(any())).thenReturn(List.of());
+            agentMock.when(AiAgent::computeVersionBasedDefault).thenReturn(AiAgent.JETBRAINS_AI_ASSISTANT);
+            utilsMock.when(Utils::getPluginDisplayName).thenReturn("Test Plugin");
+
+            AiAgentResolution resolution = AiAgentLoginResolver.resolve(null, state);
+
+            assertEquals(AiAgent.GITHUB_COPILOT, resolution.getAgent());
+            assertTrue(resolution.isMcpSetupSkipped());
+            assertTrue(resolution.getNoticeMessage().contains("GitHub Copilot is selected"), resolution.getNoticeMessage());
+        }
+        assertEquals("GITHUB_COPILOT", state.getAiAgent());
+        assertTrue(state.isAiAgentChosenBeforeLogin());
+    }
+
+    @Test
+    @DisplayName("No explicit choice -> automatic selection as before (missing agent replaced by the installed one)")
+    void noExplicitChoice_AutoSelectionUnchanged() {
+        GlobalSettingsState state = new GlobalSettingsState();
+        state.setAiAgent("JETBRAINS_AI_ASSISTANT");
+        try (MockedStatic<AiAgent> agentMock = mockStatic(AiAgent.class, CALLS_REAL_METHODS);
+             MockedStatic<Utils> utilsMock = mockStatic(Utils.class, CALLS_REAL_METHODS)) {
+            agentMock.when(() -> AiAgent.installedAgents(any())).thenReturn(List.of(AiAgent.GITHUB_COPILOT));
+            agentMock.when(AiAgent::preferenceOrder)
+                    .thenReturn(List.of(AiAgent.JETBRAINS_AI_ASSISTANT, AiAgent.GITHUB_COPILOT));
+            utilsMock.when(Utils::getPluginDisplayName).thenReturn("Test Plugin");
+
+            AiAgentResolution resolution = AiAgentLoginResolver.resolve(null, state);
+
+            assertEquals(AiAgent.GITHUB_COPILOT, resolution.getAgent());
+            assertFalse(resolution.isMcpSetupSkipped());
+        }
+        assertEquals("GITHUB_COPILOT", state.getAiAgent());
+    }
+
+    @Test
+    @DisplayName("A missing selected assistant is kept across sign-in attempts")
+    void chosenBeforeLogin_SecondLogin_StillKept() {
+        GlobalSettingsState state = chosenBeforeLogin(AiAgent.JETBRAINS_AI_ASSISTANT);
+        try (MockedStatic<AiAgent> agentMock = mockStatic(AiAgent.class, CALLS_REAL_METHODS);
+             MockedStatic<Utils> utilsMock = mockStatic(Utils.class, CALLS_REAL_METHODS)) {
+            agentMock.when(() -> AiAgent.installedAgents(any())).thenReturn(List.of(AiAgent.GITHUB_COPILOT));
+            agentMock.when(AiAgent::preferenceOrder)
+                    .thenReturn(List.of(AiAgent.JETBRAINS_AI_ASSISTANT, AiAgent.GITHUB_COPILOT));
+            utilsMock.when(Utils::getPluginDisplayName).thenReturn("Test Plugin");
+            assertTrue(AiAgentLoginResolver.resolve(null, state).isMcpSetupSkipped());
+            assertTrue(AiAgentLoginResolver.resolve(null, state).isMcpSetupSkipped());
+        }
+        assertEquals("JETBRAINS_AI_ASSISTANT", state.getAiAgent());
+    }
 }

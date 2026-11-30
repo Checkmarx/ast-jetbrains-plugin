@@ -497,7 +497,8 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
     @Test
     public void containersToolCombo_changeToAnotherTool_isModifiedTrue() throws Exception {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
-        state.setAuthenticated(false);
+        state.setAuthenticated(true); // scanner settings are only applied signed in
+        state.setOneAssistLicenseEnabled(false);
         state.setDevAssistLicenseEnabled(false);
         state.setContainersTool("docker");
 
@@ -754,10 +755,15 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
         Method m = RealtimeScannersSettingsComponent.class.getDeclaredMethod("installMcp");
         m.setAccessible(true);
 
-        Assertions.assertDoesNotThrow(() -> m.invoke(comp));
-        // mcpInstallInProgress should still be false (early return before setting it)
-        Assertions.assertFalse((boolean) inProgressField.get(comp));
-        comp.dispose();
+        try {
+            Assertions.assertDoesNotThrow(() -> m.invoke(comp));
+            // mcpInstallInProgress should still be false (early return before setting it)
+            Assertions.assertFalse((boolean) inProgressField.get(comp));
+        } finally {
+            // The early return shows a status message, which starts a 5s clear timer
+            stopComponentTimers(comp);
+            comp.dispose();
+        }
     }
 
     // NOTE: installMcp() with mcpEnabled=false calls showMcpStatus() which creates a Swing Timer.
@@ -830,6 +836,12 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
     public void apply_persistsCheckboxValues_viaIsModifiedCheck() throws Exception {
         // Verify apply() writes checkbox values to GlobalSettingsState
         GlobalSettingsState state = GlobalSettingsState.getInstance();
+        // Signed in with a license and MCP enabled: otherwise the page resets on SETTINGS_APPLIED
+        // to its unlicensed view, which clears the scanner flags apply() just saved
+        state.setAuthenticated(true);
+        state.setDevAssistLicenseEnabled(true);
+        state.setMcpStatusChecked(true);
+        state.setMcpEnabled(true);
         state.setOssRealtime(false);
 
         RealtimeScannersSettingsComponent comp = new RealtimeScannersSettingsComponent();
@@ -851,7 +863,8 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
     @Test
     public void isModified_detectsCheckboxChange_viaReflection() throws Exception {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
-        state.setAuthenticated(false);
+        state.setAuthenticated(true); // scanner settings are only applied signed in
+        state.setOneAssistLicenseEnabled(false);
         state.setDevAssistLicenseEnabled(false);
         state.setOssRealtime(false);
 
@@ -864,5 +877,105 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
 
         Assertions.assertTrue(comp.isModified());
         comp.dispose();
+    }
+
+    // ===== Signed-out view: MCP choices can be made before sign-in =====
+
+    private static Object field(RealtimeScannersSettingsComponent comp, String name) throws Exception {
+        Field f = RealtimeScannersSettingsComponent.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(comp);
+    }
+
+    /** Index of the visible bold section title ending in {@code section}, top to bottom. */
+    private static int sectionIndex(RealtimeScannersSettingsComponent comp, String section) {
+        int i = 0;
+        for (java.awt.Component c : comp.getMainPanel().getComponents()) {
+            if (c instanceof JLabel && c.isVisible() && ((JLabel) c).getText() != null
+                    && ((JLabel) c).getText().contains("</b>")) {
+                if (((JLabel) c).getText().contains("<b>" + section + "</b>")
+                        || ((JLabel) c).getText().contains(" " + section + "</b>")) {
+                    return i;
+                }
+                i++;
+            }
+        }
+        return -1;
+    }
+
+    private static String fileState(java.nio.file.Path p) throws Exception {
+        return p == null || !java.nio.file.Files.exists(p) ? "absent"
+                : java.util.Arrays.toString(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(java.nio.file.Files.readAllBytes(p)));
+    }
+
+    @Test
+    public void signedOut_scannersVisibleAndDisabled_mcpSectionsInOrder_copilotOAuthAndAiAssistantLocked() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(false);
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(false);
+        RealtimeScannersSettingsComponent comp = new RealtimeScannersSettingsComponent();
+        try {
+            for (String name : new String[]{"ascaCheckbox", "ossCheckbox", "secretsCheckbox",
+                    "containersCheckbox", "iacCheckbox", "containersToolCombo"}) {
+                JComponent control = (JComponent) field(comp, name);
+                Assertions.assertTrue(control.isVisible(), name + " is visible");
+                Assertions.assertFalse(control.isEnabled(), name + " is disabled");
+            }
+            int ai = sectionIndex(comp, "AI Assistant");
+            int mcp = sectionIndex(comp, "MCP");
+            int auth = sectionIndex(comp, "MCP Authentication");
+            Assertions.assertTrue(ai > 0 && mcp == ai + 1 && auth == mcp + 1,
+                    "scanners first, then AI Assistant, MCP, MCP Authentication: " + ai + "," + mcp + "," + auth);
+
+            JComboBox<?> agent = (JComboBox<?>) field(comp, "aiAgentCombo");
+            JComboBox<?> authMode = (JComboBox<?>) field(comp, "mcpAuthModeCombo");
+            Assertions.assertTrue(agent.isEnabled());
+            agent.setSelectedItem("GitHub Copilot");
+            Assertions.assertTrue(authMode.isEnabled(), "Copilot offers both modes");
+            Assertions.assertEquals(2, authMode.getItemCount());
+            agent.setSelectedItem("JetBrains AI Assistant");
+            Assertions.assertFalse(authMode.isEnabled(), "AI Assistant is locked");
+            Assertions.assertEquals(1, authMode.getSelectedIndex(), "locked on Token Based");
+            Assertions.assertTrue(((JComponent) field(comp, "mcpAuthModeHint")).isVisible(), "with an explanation");
+        } finally {
+            stopComponentTimers(comp);
+            comp.dispose();
+        }
+    }
+
+    @Test
+    public void signedOut_applySavesChoicesWithoutTouchingMcpFiles_andInstallMcpAsksForSignIn() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(false);
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(false);
+        state.setAiAgent("GITHUB_COPILOT");
+        state.setMcpAuthMode("OAUTH");
+        java.nio.file.Path copilot = McpSettingsInjector.getMcpJsonPath();
+        java.nio.file.Path aiAssistant = McpSettingsInjector.getAiAssistantMcpJsonPath();
+        String copilotBefore = fileState(copilot);
+        String aiBefore = fileState(aiAssistant);
+        RealtimeScannersSettingsComponent comp = new RealtimeScannersSettingsComponent();
+        try {
+            ((JComboBox<?>) field(comp, "mcpAuthModeCombo")).setSelectedIndex(1); // Token Based
+            Assertions.assertTrue(comp.isModified());
+            comp.apply();
+            Assertions.assertEquals("TOKEN", state.getMcpAuthMode());
+            Assertions.assertTrue(state.isAiAgentChosenBeforeLogin(), "the first sign-in uses this choice");
+
+            Method install = RealtimeScannersSettingsComponent.class.getDeclaredMethod("installMcp");
+            install.setAccessible(true);
+            install.invoke(comp);
+            String status = ((JLabel) field(comp, "mcpStatusLabel")).getText();
+            Assertions.assertTrue(status != null && status.contains("Sign in to Checkmarx One"), status);
+
+            Assertions.assertEquals(copilotBefore, fileState(copilot), "Copilot mcp.json untouched");
+            Assertions.assertEquals(aiBefore, fileState(aiAssistant), "AI Assistant mcp.json untouched");
+        } finally {
+            stopComponentTimers(comp);
+            comp.dispose();
+        }
     }
 }

@@ -9,7 +9,11 @@ import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.settings.SettingsListener;
 import com.checkmarx.intellij.common.wrapper.CxWrapperFactory;
 import com.checkmarx.intellij.cxdevassist.settings.RealtimeScannersSettingsComponent;
+import com.checkmarx.intellij.devassist.aiagents.McpHandoff;
 import com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration;
+import com.checkmarx.intellij.devassist.configuration.mcp.AiAssistantMcpTarget;
+import com.checkmarx.intellij.devassist.configuration.mcp.CopilotMcpTarget;
+import com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
@@ -28,6 +32,7 @@ import com.intellij.util.messages.MessageBusConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
 import javax.swing.*;
@@ -84,6 +89,10 @@ class RealtimeScannersSettingsComponentTest {
         setField(component, "iacCheckbox", new JBCheckBox());
         setField(component, "containersToolCombo", new ComboBox<>(new String[]{"docker", "podman"}));
         setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"GitHub Copilot", "JetBrains AI Assistant"}));
+        setField(component, "mcpAuthModeCombo", mockAuthModeCombo(0)); // index 0 = OAuth (default)
+        setField(component, "mcpAuthModeHint", new JBLabel());
+        setField(component, "mcpStatusLabel", new JBLabel());
+        setField(component, "ascaInstallationMsg", new JBLabel());
         setField(component, "assistMessageLabel", new com.intellij.ui.components.JBLabel());
         setField(component, "mainPanel", new JPanel());
 
@@ -91,11 +100,36 @@ class RealtimeScannersSettingsComponentTest {
         setField(component, "installMcpLink", mock(CxLinkLabel.class));
     }
 
+    /** MCP auth-mode dropdown; items are [OAuth, Token Based], matching AUTH_MODE_ITEMS. */
+    @SuppressWarnings("unchecked")
+    private static ComboBox<String> mockAuthModeCombo(int selectedIndex) {
+        ComboBox<String> combo = mock(ComboBox.class);
+        when(combo.getSelectedIndex()).thenReturn(selectedIndex);
+        return combo;
+    }
+
+    private static long invocations(MockedConstruction<?> targets, String method) {
+        return targets.constructed().stream()
+                .flatMap(t -> mockingDetails(t).getInvocations().stream())
+                .filter(inv -> inv.getMethod().getName().equals(method))
+                .count();
+    }
+
     // ---- Test lifecycle ----
+
+    /**
+     * These tests run without the IntelliJ platform, so the plugin-registry lookup behind
+     * AiAgent#supportsMcpOAuth is stubbed to "no owning plugin".
+     */
+    private MockedStatic<com.intellij.ide.plugins.PluginManager> pluginManagerMock;
 
     @BeforeEach
     void setUp() throws Exception {
+        pluginManagerMock = mockStatic(com.intellij.ide.plugins.PluginManager.class);
+        pluginManagerMock.when(() -> com.intellij.ide.plugins.PluginManager.getPluginByClass(any())).thenReturn(null);
         mockState = mock(GlobalSettingsState.class);
+        // Most tests cover the signed-in page; the signed-out test stubs this to false
+        when(mockState.isAuthenticated()).thenReturn(true);
         mockedGlobalState = mockStatic(GlobalSettingsState.class);
         mockedGlobalState.when(GlobalSettingsState::getInstance).thenReturn(mockState);
 
@@ -105,8 +139,17 @@ class RealtimeScannersSettingsComponentTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         mockedGlobalState.close();
+        pluginManagerMock.close();
+        // Status messages start 5s clear timers; a later platform test fails its teardown if one
+        // is still running
+        for (String timer : new String[]{"mcpClearTimer", "containerToolTimer"}) {
+            Object t = getField(component, timer);
+            if (t instanceof javax.swing.Timer) {
+                ((javax.swing.Timer) t).stop();
+            }
+        }
     }
 
     // ===== isModified() =====
@@ -154,6 +197,8 @@ class RealtimeScannersSettingsComponentTest {
     @Test
     void isModified_WhenAiAgentDiffersFromState_ReturnsTrue() throws Exception {
         setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"JetBrains AI Assistant"}));
+        // As the agent-change listener does in the real UI: AI Assistant defaults to Token Based
+        setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
 
         when(mockState.isAscaRealtime()).thenReturn(false);
         when(mockState.isOssRealtime()).thenReturn(false);
@@ -187,11 +232,10 @@ class RealtimeScannersSettingsComponentTest {
     }
 
     @Test
-    void apply_WhenAiAgentChanges_PersistsNewValueAndUninstallsPreviousAgentMcpEntry() throws Exception {
-        // End-to-end: verifies apply() itself derives previousAgent/newAgent correctly and wires
-        // them through to the right McpSettingsInjector call - not just that some private helper
-        // does the right thing in isolation.
+    void apply_WhenAiAgentChangesWithoutCredential_SavesChoiceAndDefersCleanup() throws Exception {
         setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"JetBrains AI Assistant"}));
+        // As the agent-change listener does in the real UI: AI Assistant defaults to Token Based
+        setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
         when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
         when(mockState.getContainersTool()).thenReturn("docker");
 
@@ -202,7 +246,9 @@ class RealtimeScannersSettingsComponentTest {
         try (MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
              MockedStatic<ProjectManager> pmMock = mockStatic(ProjectManager.class);
              MockedStatic<AiAssistantIntegration> aiAssistantMock = mockStatic(AiAssistantIntegration.class);
-             MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class);
+             MockedConstruction<CopilotMcpTarget> copilotTarget = mockConstruction(CopilotMcpTarget.class,
+                     (target, context) -> when(target.supportsOAuth()).thenReturn(true)); // as the real target
+             MockedConstruction<AiAssistantMcpTarget> aiAssistantTarget = mockConstruction(AiAssistantMcpTarget.class);
              MockedStatic<Messages> messagesMock = mockStatic(Messages.class)) {
 
             appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
@@ -218,12 +264,13 @@ class RealtimeScannersSettingsComponentTest {
 
             component.apply();
 
-            // Uninstalled from COPILOT (the previous agent), not JETBRAINS_AI_ASSISTANT (the new one).
-            mcpMock.verify(McpSettingsInjector::uninstallFromCopilot);
-            mcpMock.verify(McpSettingsInjector::uninstallFromAiAssistant, never());
+            // The pending switch must preserve the working configuration until Install MCP can replace it.
+            assertEquals(0, invocations(copilotTarget, "uninstall"));
+            assertEquals(0, invocations(aiAssistantTarget, "uninstall"));
         }
 
         verify(mockState).setAiAgent("JETBRAINS_AI_ASSISTANT");
+        verify(mockState).setMcpPendingCleanupAgent("GITHUB_COPILOT");
     }
 
     @Test
@@ -235,13 +282,24 @@ class RealtimeScannersSettingsComponentTest {
         Application mockApp = mockApplicationRunningPooledThreadInline();
 
         try (MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
-             MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class)) {
+             MockedConstruction<CopilotMcpTarget> copilotTarget = mockConstruction(CopilotMcpTarget.class,
+                     (target, context) -> when(target.supportsOAuth()).thenReturn(true)); // as the real target
+             MockedConstruction<AiAssistantMcpTarget> aiAssistantTarget = mockConstruction(AiAssistantMcpTarget.class)) {
 
             appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
 
             component.apply();
 
-            mcpMock.verifyNoInteractions();
+            // Agent unchanged - no agent's MCP entry is touched.
+            for (CopilotMcpTarget t : copilotTarget.constructed()) {
+                verify(t, never()).install(any());
+                verify(t, never()).installOAuth(any());
+                verify(t, never()).uninstall();
+            }
+            for (AiAssistantMcpTarget t : aiAssistantTarget.constructed()) {
+                verify(t, never()).install(any());
+                verify(t, never()).uninstall();
+            }
         }
 
         verify(mockState).setAiAgent("GITHUB_COPILOT");
@@ -250,9 +308,15 @@ class RealtimeScannersSettingsComponentTest {
     @Test
     void apply_WhenPreviousAgentUninstallThrows_ShowsMcpStatusAndDoesNotPropagate() throws Exception {
         setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"JetBrains AI Assistant"}));
+        // As the agent-change listener does in the real UI: AI Assistant defaults to Token Based
+        setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
         setField(component, "mcpStatusLabel", new JBLabel());
         when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
         when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.isMcpEnabled()).thenReturn(true);
+        when(mockState.isApiKeyEnabled()).thenReturn(true);
+        GlobalSettingsSensitiveState sensitive = mock(GlobalSettingsSensitiveState.class);
+        when(sensitive.getApiKey()).thenReturn("test-credential");
 
         Application mockApp = mockApplicationRunningPooledThreadInline();
         doAnswer(inv -> {
@@ -266,21 +330,34 @@ class RealtimeScannersSettingsComponentTest {
         ProjectManager mockProjectManager = mock(ProjectManager.class);
         when(mockProjectManager.getOpenProjects()).thenReturn(new Project[0]);
 
-        try (MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
+        try (MockedStatic<GlobalSettingsSensitiveState> sensitiveMock = mockStatic(GlobalSettingsSensitiveState.class);
+             MockedStatic<McpInstallService> installMock = mockStatic(McpInstallService.class);
+             MockedStatic<javax.swing.SwingUtilities> swingMock =
+                     mockStatic(javax.swing.SwingUtilities.class, CALLS_REAL_METHODS);
+             MockedConstruction<AiAssistantMcpTarget> aiTarget = mockConstruction(AiAssistantMcpTarget.class,
+                     (target, ignored) -> when(target.install("test-credential")).thenReturn(true));
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
              MockedStatic<ProjectManager> pmMock = mockStatic(ProjectManager.class);
              MockedStatic<AiAssistantIntegration> aiAssistantMock = mockStatic(AiAssistantIntegration.class);
-             MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class);
+             MockedConstruction<CopilotMcpTarget> copilotTarget = mockConstruction(CopilotMcpTarget.class,
+                     (m, c) -> when(m.uninstall()).thenThrow(new RuntimeException("io error")));
              MockedStatic<CxWrapperFactory> wfMock = mockStatic(CxWrapperFactory.class);
              MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class);
              MockedStatic<Messages> messagesMock = mockStatic(Messages.class)) {
 
+            sensitiveMock.when(GlobalSettingsSensitiveState::getInstance).thenReturn(sensitive);
+            // Run the ordered handoff (write the new entry, then remove the previous one) inline
+            installMock.when(() -> McpInstallService.runHandoffAsync(any(), any()))
+                    .thenAnswer(inv -> java.util.concurrent.CompletableFuture.completedFuture(
+                            inv.getArgument(0, McpHandoff.class).run()));
+            swingMock.when(() -> javax.swing.SwingUtilities.invokeLater(any(Runnable.class)))
+                    .thenAnswer(inv -> { inv.getArgument(0, Runnable.class).run(); return null; });
             appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
             pmMock.when(ProjectManager::getInstance).thenReturn(mockProjectManager);
             // The new agent (JetBrains AI Assistant) is available, so apply() takes the "installed"
             // path rather than showing the not-installed popup (which would need a real UI) -
             // it shows the restart-IDE popup instead, which Messages is mocked to swallow here.
             aiAssistantMock.when(() -> AiAssistantIntegration.isAiAssistantAvailable(any())).thenReturn(true);
-            mcpMock.when(McpSettingsInjector::uninstallFromCopilot).thenThrow(new RuntimeException("io error"));
             wfMock.when(CxWrapperFactory::build).thenReturn(mockWrapper);
             bundleMock.when(() -> Bundle.message(eq(Resource.MCP_PREVIOUS_AGENT_CLEANUP_FAILED), any()))
                     .thenReturn("Cleanup failed");
@@ -290,6 +367,8 @@ class RealtimeScannersSettingsComponentTest {
                     .thenReturn(1);
 
             assertDoesNotThrow(() -> component.apply());
+            assertEquals(1, invocations(aiTarget, "install"));
+            assertEquals(1, invocations(copilotTarget, "uninstall"));
         }
 
         JBLabel label = getField(component, "mcpStatusLabel");
@@ -752,15 +831,18 @@ class RealtimeScannersSettingsComponentTest {
     }
 
     @Test
-    void updateAssistState_WhenLicenseButNotAuthenticated_ShowsLoginMessage() throws Exception {
-        when(mockState.isOneAssistLicenseEnabled()).thenReturn(true);
+    void updateAssistState_WhenNotAuthenticated_ShowsSignedOutView() throws Exception {
+        JBCheckBox scannerSetting = getField(component, "ascaCheckbox");
+        ComboBox<String> authCombo = mockAuthModeCombo(0);
+        setField(component, "mcpAuthModeCombo", authCombo);
+        // License flags are cleared while signed out; the page must not treat that as "no license"
+        when(mockState.isOneAssistLicenseEnabled()).thenReturn(false);
         when(mockState.isDevAssistLicenseEnabled()).thenReturn(false);
         when(mockState.isAuthenticated()).thenReturn(false);
         when(mockState.getUserPreferencesSet()).thenReturn(true);
-        stubScannersAllFalse();
 
-        try (MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class)) {
-            bundleMock.when(() -> Bundle.message(Resource.CXONE_ASSIST_LOGIN_MESSAGE)).thenReturn("Please login");
+        try (MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class, CALLS_REAL_METHODS)) {
+            bundleMock.when(() -> Bundle.message(Resource.CXONE_ASSIST_SIGNED_OUT_MESSAGE)).thenReturn("Sign in first");
 
             Method m = RealtimeScannersSettingsComponent.class.getDeclaredMethod("updateAssistState");
             m.setAccessible(true);
@@ -768,9 +850,27 @@ class RealtimeScannersSettingsComponentTest {
         }
 
         JPanel mainPanel = getField(component, "mainPanel");
-        assertTrue(mainPanel.isVisible());
+        assertTrue(mainPanel.isVisible(), "the page is shown before sign-in");
+        assertTrue(scannerSetting.isVisible(), "the scanner setting stays visible");
+        assertFalse(scannerSetting.isEnabled(), "the scanner setting waits for sign-in");
         JBLabel assistMsg = getField(component, "assistMessageLabel");
-        assertEquals("Please login", assistMsg.getText());
+        assertEquals("Sign in first", assistMsg.getText());
+        assertEquals(JBColor.GRAY, assistMsg.getForeground(), "an explanation, not an error");
+        ComboBox<String> agentCombo = getField(component, "aiAgentCombo");
+        assertTrue(agentCombo.isEnabled(), "the assistant can be chosen before sign-in");
+        verify(authCombo, atLeastOnce()).setEnabled(true); // Copilot: OAuth and Token Based offered
+        CxLinkLabel installLink = getField(component, "installMcpLink");
+        verify(installLink, atLeastOnce()).setEnabled(true); // Install MCP stays clickable
+        assertTrue((Boolean) getField(component, "mcpControlsEnabled"));
+        // Scanner flags and saved preferences are left alone before login
+        verify(mockState, never()).setAscaRealtime(anyBoolean());
+        verify(mockState, never()).setAsca(anyBoolean());
+        verify(mockState, never()).setOssRealtime(anyBoolean());
+        verify(mockState, never()).setSecretDetectionRealtime(anyBoolean());
+        verify(mockState, never()).setContainersRealtime(anyBoolean());
+        verify(mockState, never()).setIacRealtime(anyBoolean());
+        verify(mockState, never()).saveCurrentSettingsAsUserPreferences();
+        verify(mockState, never()).apply(any());
     }
 
     @Test

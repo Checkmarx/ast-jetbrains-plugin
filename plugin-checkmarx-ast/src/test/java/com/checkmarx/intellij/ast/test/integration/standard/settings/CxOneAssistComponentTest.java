@@ -69,6 +69,9 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
     @Test
     public void isModified_returnsTrue_whenStateChangedAfterConstruction() {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(true); // scanner settings are only applied signed in
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(false);
         state.setAscaRealtime(false);
 
         CxOneAssistComponent comp = new CxOneAssistComponent();
@@ -161,6 +164,9 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
     @Test
     public void isModified_detectsCheckboxChange() throws Exception {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(true); // scanner settings are only applied signed in
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(false);
         state.setOssRealtime(false);
 
         CxOneAssistComponent comp = new CxOneAssistComponent();
@@ -174,6 +180,172 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
 
         Assertions.assertTrue(comp.isModified());
         comp.dispose();
+    }
+
+    // ===== Section order and signed-out view =====
+
+    private static final String[] MCP_SECTIONS = {"AI Assistant</b>", "MCP</b>", "MCP Authentication</b>"};
+
+    /** Titles of the visible sections, top to bottom. */
+    private static java.util.List<String> visibleSectionTitles(CxOneAssistComponent comp) {
+        java.util.List<String> titles = new java.util.ArrayList<>();
+        for (java.awt.Component c : comp.getMainPanel().getComponents()) {
+            if (c instanceof JLabel && c.isVisible() && ((JLabel) c).getText() != null
+                    && ((JLabel) c).getText().contains("</b>")) {
+                titles.add(((JLabel) c).getText());
+            }
+        }
+        return titles;
+    }
+
+    private static int indexOfSection(java.util.List<String> titles, String section) {
+        for (int i = 0; i < titles.size(); i++) {
+            if (titles.get(i).endsWith(section + "</html>") || titles.get(i).contains(" <b>" + section.replace("</b>", "") + "</b>")) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static void assertMcpSectionsInVsCodeOrder(java.util.List<String> titles) {
+        int ai = indexOfSection(titles, MCP_SECTIONS[0]);
+        int mcp = indexOfSection(titles, MCP_SECTIONS[1]);
+        int auth = indexOfSection(titles, MCP_SECTIONS[2]);
+        Assertions.assertTrue(ai >= 0 && mcp >= 0 && auth >= 0, titles.toString());
+        Assertions.assertTrue(ai < mcp && mcp < auth, "AI Assistant, then MCP, then MCP Authentication: " + titles);
+        Assertions.assertEquals(ai + 1, mcp, "separate, adjacent sections: " + titles);
+        Assertions.assertEquals(mcp + 1, auth, "separate, adjacent sections: " + titles);
+    }
+
+    private static Object field(CxOneAssistComponent comp, String name) throws Exception {
+        java.lang.reflect.Field f = CxOneAssistComponent.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(comp);
+    }
+
+    @Test
+    public void signedOut_disablesVisibleScannerSettings_andKeepsMcpSectionsUsable() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(false);
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(false);
+
+        CxOneAssistComponent comp = new CxOneAssistComponent();
+        java.util.List<String> titles = visibleSectionTitles(comp);
+        Assertions.assertTrue(indexOfSection(titles, MCP_SECTIONS[0]) > 0, "scanner headings are visible");
+        assertMcpSectionsInVsCodeOrder(titles);
+        Assertions.assertTrue(comp.getMainPanel().isVisible());
+        Assertions.assertTrue(((JComponent) field(comp, "aiAgentCombo")).isEnabled(), "assistant selector enabled");
+        Assertions.assertTrue(((JComponent) field(comp, "installMcpLink")).isEnabled(), "Install MCP clickable");
+        Assertions.assertTrue(((JComponent) field(comp, "editMcpConfigLink")).isEnabled(), "Edit MCP Settings clickable");
+        assertScannerControls(comp, false);
+        comp.dispose();
+    }
+
+    @Test
+    public void signedIn_showsScannerSettings_thenTheThreeMcpSections_inVsCodeOrder() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(true);
+        state.setOneAssistLicenseEnabled(true);
+        state.setMcpStatusChecked(true);
+        state.setMcpEnabled(false);
+
+        CxOneAssistComponent comp = new CxOneAssistComponent();
+        java.util.List<String> titles = visibleSectionTitles(comp);
+        assertMcpSectionsInVsCodeOrder(titles);
+        Assertions.assertTrue(titles.size() > 3, "scanner sections are revealed: " + titles);
+        Assertions.assertTrue(indexOfSection(titles, MCP_SECTIONS[0]) > 0, "scanner sections come first: " + titles);
+        Assertions.assertTrue(((JComponent) field(comp, "ascaCheckbox")).isVisible());
+        comp.dispose();
+    }
+
+    private static void assertScannerControls(CxOneAssistComponent comp, boolean enabled) throws Exception {
+        for (String name : java.util.List.of("ascaCheckbox", "ossCheckbox", "secretsCheckbox",
+                "containersCheckbox", "iacCheckbox", "containersToolCombo")) {
+            JComponent control = (JComponent) field(comp, name);
+            Assertions.assertTrue(control.isVisible(), name + " is visible");
+            Assertions.assertEquals(enabled, control.isEnabled(), name + " enabled state");
+        }
+    }
+
+    @Test
+    public void signInThenLogOut_sameComponent_enablesThenDisablesScannerSettings() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAsca(false);
+        state.setAscaRealtime(false);
+        state.setUserPreferences(false, false, false, false, false);
+        state.setAuthenticated(false);
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(false);
+        CxOneAssistComponent comp = new CxOneAssistComponent();
+        assertScannerControls(comp, false);
+
+        // Sign-in in the same Settings dialog (the page resets on SETTINGS_APPLIED)
+        state.setAuthenticated(true);
+        state.setOneAssistLicenseEnabled(true);
+        state.setMcpStatusChecked(true);
+        state.setMcpEnabled(true);
+        comp.reset();
+        assertScannerControls(comp, true);
+        Assertions.assertTrue(((JComponent) field(comp, "aiAgentCombo")).isEnabled());
+
+        // Logout: back to the signed-out view, with the assistant selector usable again
+        state.setAuthenticated(false);
+        state.setOneAssistLicenseEnabled(false);
+        comp.reset();
+        java.util.List<String> titles = visibleSectionTitles(comp);
+        assertScannerControls(comp, false);
+        assertMcpSectionsInVsCodeOrder(titles);
+        Assertions.assertTrue(((JComponent) field(comp, "aiAgentCombo")).isEnabled());
+        comp.dispose();
+    }
+
+    @Test
+    public void signedOut_openResetAndApply_leaveScannerStateAndPreferencesUntouched() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        // Fresh install: default scanner flags, no saved preferences yet
+        GlobalSettingsState fresh = new GlobalSettingsState();
+        state.loadState(fresh);
+        state.setAuthenticated(false);
+        String before = scannerState(state);
+
+        CxOneAssistComponent comp = new CxOneAssistComponent(); // open
+        comp.reset();                                            // reset
+        // Change only the auth mode (no assistant change, so no plugin dialogs in this headless test)
+        JComboBox<?> authCombo = (JComboBox<?>) field(comp, "mcpAuthModeCombo");
+        authCombo.setSelectedIndex(authCombo.getSelectedIndex() == 0 ? 1 : 0);
+        Assertions.assertTrue(comp.isModified());
+        comp.apply();                                            // save
+        Assertions.assertTrue(state.isAiAgentChosenBeforeLogin());
+        Assertions.assertEquals(before, scannerState(state), "scanner flags and preferences are unchanged");
+        Assertions.assertFalse(state.getUserPreferencesSet(), "no preferences were recorded before login");
+        comp.dispose();
+    }
+
+    @Test
+    public void signedOut_existingUserChoices_arePreserved() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(false);
+        state.setAscaRealtime(true);
+        state.setOssRealtime(false);
+        state.setSecretDetectionRealtime(true);
+        state.setContainersRealtime(false);
+        state.setIacRealtime(true);
+        state.setUserPreferences(true, false, true, false, true);
+        String before = scannerState(state);
+
+        CxOneAssistComponent comp = new CxOneAssistComponent();
+        comp.reset();
+        Assertions.assertEquals(before, scannerState(state));
+        comp.dispose();
+    }
+
+    private static String scannerState(GlobalSettingsState s) {
+        return s.isAscaRealtime() + "," + s.isAsca() + "," + s.isOssRealtime() + "," + s.isSecretDetectionRealtime()
+                + "," + s.isContainersRealtime() + "," + s.isIacRealtime() + "," + s.getContainersTool()
+                + "," + s.getUserPreferencesSet() + "," + s.getUserPrefAscaRealtime() + "," + s.getUserPrefOssRealtime()
+                + "," + s.getUserPrefSecretDetectionRealtime() + "," + s.getUserPrefContainersRealtime()
+                + "," + s.getUserPrefIacRealtime();
     }
 
     // ===== dispose() =====

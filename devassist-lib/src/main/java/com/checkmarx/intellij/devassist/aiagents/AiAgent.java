@@ -1,9 +1,11 @@
 package com.checkmarx.intellij.devassist.aiagents;
 
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.configuration.mcp.AiAssistantMcpTarget;
 import com.checkmarx.intellij.devassist.configuration.mcp.CopilotMcpTarget;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpAgentTarget;
+import com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode;
 import com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantChatIntegration;
 import com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration;
 import com.checkmarx.intellij.devassist.aiagents.copilot.CopilotChatIntegration;
@@ -11,13 +13,20 @@ import com.intellij.ide.BrowserUtil;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import lombok.Getter;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -65,6 +74,9 @@ public enum AiAgent {
      * Serializes {@link #installMcp(String)}/{@link #uninstallMcp()} calls for this specific agent.
      */
     private final Object mcpLock = new Object();
+
+    /** Id of this agent's latest MCP install/uninstall request; older requests are skipped. */
+    private final AtomicLong mcpRequestSeq = new AtomicLong();
 
     AiAgent(String agentName, Supplier<ChatIntegration> chatIntegrationFactory, Supplier<McpAgentTarget> mcpTargetFactory,
             String marketplaceSearchQuery, Supplier<Boolean> defaultEligible) {
@@ -120,9 +132,182 @@ public enum AiAgent {
      * @return true if the config file was modified, false if it was already up to date
      */
     public boolean installMcp(String credential) throws Exception {
+        return installMcp(credential, McpAuthMode.TOKEN);
+    }
+
+    /** Installs the MCP entry in the given auth mode; OAuth falls back to Token Based if unsupported. */
+    public boolean installMcp(String credential, McpAuthMode authMode) throws Exception {
         synchronized (mcpLock) {
-            return mcpTarget().install(credential);
+            return doInstallMcp(credential, authMode);
         }
+    }
+
+    /**
+     * Like {@link #installMcp(String, McpAuthMode)}, but writes nothing if a newer request was issued
+     * since, so a slow earlier request can't overwrite the latest choice.
+     */
+    public boolean installMcp(String credential, McpAuthMode authMode, long requestId) throws Exception {
+        synchronized (mcpLock) {
+            if (!isLatestMcpRequest(requestId)) {
+                Utils.getLogger(AiAgent.class).debug("Skipping superseded MCP install for " + agentName);
+                return false;
+            }
+            return doInstallMcp(credential, authMode);
+        }
+    }
+
+    /** Captures an install and its place in the request order; call it when the install is scheduled. */
+    public McpInstallRequest newInstallRequest(@NotNull String credential, @Nullable McpAuthMode requestedMode) {
+        return new McpInstallRequest(this, effectiveAuthMode(requestedMode), credential, newMcpRequest());
+    }
+
+    /**
+     * Like {@link #newInstallRequest(String, McpAuthMode)}, but returns null if login session
+     * {@code session} has ended, so stale work can't get an id newer than a logout or new sign-in.
+     */
+    public @Nullable McpInstallRequest newInstallRequest(@NotNull String credential, @Nullable McpAuthMode requestedMode,
+                                                         long session) {
+        synchronized (McpCoordination.LOCK) {
+            if (session != McpSessions.current) {
+                Utils.getLogger(AiAgent.class).debug("Skipping MCP install from an ended login session for " + agentName);
+                return null;
+            }
+            return newInstallRequest(credential, requestedMode);
+        }
+    }
+
+    /**
+     * Reserves the install and the pending cleanup together under the coordination lock, or returns
+     * null if the session ended or the settings changed since {@code snapshot}. Logout and Apply
+     * write under the same lock, so they land wholly before or after this step.
+     *
+     * @param modeToSave the mode to save because none was saved yet, or null to save nothing
+     */
+    public static @Nullable McpHandoff newSessionHandoff(@NotNull String credential, @NotNull McpAuthMode mode,
+                                                         @Nullable McpAuthMode modeToSave, long session,
+                                                         @NotNull McpSettingsSnapshot snapshot,
+                                                         @NotNull GlobalSettingsState state) {
+        synchronized (McpCoordination.LOCK) {
+            if (session != McpSessions.current) {
+                Utils.getLogger(AiAgent.class).debug("Skipping MCP handoff from an ended login session");
+                return null;
+            }
+            if (!snapshot.matches(state)) {
+                Utils.getLogger(AiAgent.class).debug("Skipping MCP handoff: the MCP settings changed since it started");
+                return null;
+            }
+            if (modeToSave != null) {
+                state.setMcpAuthMode(modeToSave.name());
+            }
+            McpPendingCleanup.Marker pending = McpPendingCleanup.markerFromSnapshot(state, snapshot);
+            return McpHandoff.withPendingCleanup(snapshot.getAgent().newInstallRequest(credential, mode), pending);
+        }
+    }
+
+    /** Login-session counter shared by all agents. Guarded by {@link McpCoordination#LOCK}. */
+    private static final class McpSessions {
+        private static long current;
+    }
+
+    public static long currentMcpSession() {
+        synchronized (McpCoordination.LOCK) {
+            return McpSessions.current;
+        }
+    }
+
+    /** Starts a new login session on sign-in; work begun in the previous one can no longer schedule installs. */
+    public static long beginMcpSession() {
+        synchronized (McpCoordination.LOCK) {
+            return ++McpSessions.current;
+        }
+    }
+
+    /** Runs a captured install unless a newer request for this agent was issued since. */
+    public McpWriteOutcome install(@NotNull McpInstallRequest request) throws Exception {
+        if (request.getAgent() != this) {
+            throw new IllegalArgumentException("Install request for " + request.getAgent() + " run against " + this);
+        }
+        synchronized (mcpLock) {
+            if (!isLatestMcpRequest(request.getRequestId())) {
+                Utils.getLogger(AiAgent.class).debug("Skipping superseded MCP install for " + agentName);
+                return McpWriteOutcome.SUPERSEDED;
+            }
+            return doInstallMcp(request.getCredential(), request.getAuthMode())
+                    ? McpWriteOutcome.CHANGED : McpWriteOutcome.UNCHANGED;
+        }
+    }
+
+    /**
+     * Removes this agent's entry unless a newer request was issued since, so a slow removal never
+     * deletes an entry installed by a later sign-in or switch.
+     */
+    public McpWriteOutcome uninstall(long requestId) throws Exception {
+        synchronized (mcpLock) {
+            if (!isLatestMcpRequest(requestId)) {
+                Utils.getLogger(AiAgent.class).debug("Skipping superseded MCP removal for " + agentName);
+                return McpWriteOutcome.SUPERSEDED;
+            }
+            return mcpTarget().uninstall() ? McpWriteOutcome.CHANGED : McpWriteOutcome.UNCHANGED;
+        }
+    }
+
+    /**
+     * Moves the MCP entry to {@code install}'s agent: writes the new entry first and only then removes
+     * {@code previous}'s, so a failed write never leaves the user without a working entry.
+     *
+     * @param cleanupId the removal request issued for {@code previous} together with {@code install}
+     */
+    public static McpSwitchResult switchMcp(@NotNull McpInstallRequest install, @Nullable AiAgent previous, long cleanupId) {
+        McpWriteOutcome installOutcome;
+        try {
+            installOutcome = install.getAgent().install(install);
+        } catch (Exception e) {
+            return new McpSwitchResult(null, e, null, null); // previous entry kept
+        }
+        if (previous == null) {
+            return new McpSwitchResult(installOutcome, null, null, null); // nothing to hand off
+        }
+        if (installOutcome == McpWriteOutcome.SUPERSEDED) {
+            // A newer request owns the new entry; keep the previous one rather than risk removing the only working entry
+            return new McpSwitchResult(installOutcome, null, null, null);
+        }
+        try {
+            return new McpSwitchResult(installOutcome, null, previous.uninstall(cleanupId), null);
+        } catch (Exception e) {
+            return new McpSwitchResult(installOutcome, null, null, e);
+        }
+    }
+
+    private boolean doInstallMcp(String credential, McpAuthMode authMode) throws Exception {
+        McpAgentTarget target = mcpTarget();
+        if (effectiveAuthMode(authMode) == McpAuthMode.OAUTH) {
+            return target.installOAuth(credential);
+        }
+        return target.install(credential);
+    }
+
+    /**
+     * Issues a new MCP request id. Call it when the user acts, not when background work starts,
+     * so ids follow the user's order and only the latest may write.
+     */
+    public long newMcpRequest() {
+        return mcpRequestSeq.incrementAndGet();
+    }
+
+    public boolean isLatestMcpRequest(long requestId) {
+        return mcpRequestSeq.get() == requestId;
+    }
+
+    /** Whether this agent's MCP client supports OAuth, in both the Checkmarx and Developer Assist plugins. */
+    public boolean supportsMcpOAuth() {
+        return mcpTarget().supportsOAuth();
+    }
+
+    public McpAuthMode effectiveAuthMode(@Nullable McpAuthMode requested) {
+        if (requested == McpAuthMode.OAUTH && supportsMcpOAuth()) {
+            return McpAuthMode.OAUTH;
+        }
+        return McpAuthMode.TOKEN;
     }
 
     /**
@@ -149,9 +334,13 @@ public enum AiAgent {
      *                  can surface that manual cleanup may be needed; may be {@code null}
      */
     public void uninstallMcpInBackground(Logger logger, String context, @Nullable Runnable onFailure) {
+        // Issued now, in user-action order, so this removal can't land after a later re-install
+        long requestId = newMcpRequest();
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
-                uninstallMcp();
+                if (uninstall(requestId) == McpWriteOutcome.SUPERSEDED) {
+                    logger.debug("Skipping superseded MCP removal for " + agentName + " " + context);
+                }
             } catch (Exception ex) {
                 logger.warn("Failed to remove Checkmarx MCP entry for " + agentName + " " + context, ex);
                 if (onFailure != null) {
@@ -170,18 +359,90 @@ public enum AiAgent {
      *                (e.g. {@code "during plugin uninstallation"}, {@code "on logout"})
      */
     public static void uninstallFromAllAgents(Logger logger, String context) {
-        for (AiAgent agent : values()) {
+        Map<AiAgent, Long> removals;
+        synchronized (McpCoordination.LOCK) {
+            McpSessions.current++;
+            removals = issueRemovalForAllAgents();
+        }
+        removeAll(removals, logger, context);
+    }
+
+    /**
+     * Like {@link #uninstallFromAllAgents(Logger, String)}, but runs on {@code executor}. Removals are
+     * issued now, so earlier installs are superseded and a later sign-in supersedes these removals.
+     */
+    public static CompletableFuture<Void> uninstallFromAllAgentsInBackground(Logger logger, String context,
+                                                                           Executor executor) {
+        Map<AiAgent, Long> removals;
+        synchronized (McpCoordination.LOCK) {
+            // End the session atomically with issuing the removals, so earlier startup work can't install
+            McpSessions.current++;
+            removals = issueRemovalForAllAgents();
+        }
+        return CompletableFuture.runAsync(() -> removeAll(removals, logger, context), executor);
+    }
+
+    public static CompletableFuture<Void> uninstallFromAllAgentsInBackground(Logger logger, String context) {
+        return uninstallFromAllAgentsInBackground(logger, context, AppExecutorUtil.getAppExecutorService());
+    }
+
+    /**
+     * Logout, as in VS Code: removes every Token Based entry and keeps credential-free OAuth entries.
+     * The mode is read from each installed entry, so an unapplied choice can never keep a token entry.
+     */
+    public static CompletableFuture<Void> logoutFromAllAgentsInBackground(Logger logger, String context,
+                                                                        Executor executor) {
+        Map<AiAgent, Long> removals;
+        synchronized (McpCoordination.LOCK) {
+            McpSessions.current++;
+            removals = issueRemovalForAllAgents();
+        }
+        return CompletableFuture.runAsync(() -> removals.forEach((agent, requestId) -> {
             try {
-                boolean removed = agent.uninstallMcp();
-                if (removed) {
+                McpWriteOutcome outcome = agent.removeTokenEntryOnLogout(requestId);
+                logger.debug("Logout MCP cleanup for " + agent.agentName + " " + context + ": " + outcome);
+            } catch (Exception ex) {
+                logger.warn("Failed to remove Checkmarx MCP configuration for " + agent.agentName + " " + context, ex);
+            }
+        }), executor);
+    }
+
+    public static CompletableFuture<Void> logoutFromAllAgentsInBackground(Logger logger, String context) {
+        return logoutFromAllAgentsInBackground(logger, context, AppExecutorUtil.getAppExecutorService());
+    }
+
+    McpWriteOutcome removeTokenEntryOnLogout(long requestId) throws Exception {
+        synchronized (mcpLock) {
+            if (!isLatestMcpRequest(requestId)) {
+                return McpWriteOutcome.SUPERSEDED;
+            }
+            return mcpTarget().uninstallTokenEntry() ? McpWriteOutcome.CHANGED : McpWriteOutcome.UNCHANGED;
+        }
+    }
+
+    private static Map<AiAgent, Long> issueRemovalForAllAgents() {
+        Map<AiAgent, Long> removals = new EnumMap<>(AiAgent.class);
+        for (AiAgent agent : values()) {
+            removals.put(agent, agent.newMcpRequest());
+        }
+        return removals;
+    }
+
+    private static void removeAll(Map<AiAgent, Long> removals, Logger logger, String context) {
+        removals.forEach((agent, requestId) -> {
+            try {
+                McpWriteOutcome outcome = agent.uninstall(requestId);
+                if (outcome == McpWriteOutcome.CHANGED) {
                     logger.debug("Checkmarx MCP configuration removed for " + agent.agentName + " " + context);
-                } else {
+                } else if (outcome == McpWriteOutcome.UNCHANGED) {
                     logger.debug("No Checkmarx MCP configuration found for " + agent.agentName + " " + context);
+                } else {
+                    logger.debug("Skipping superseded MCP removal for " + agent.agentName + " " + context);
                 }
             } catch (Exception ex) {
                 logger.warn("Failed to remove Checkmarx MCP configuration for " + agent.agentName + " " + context, ex);
             }
-        }
+        });
     }
 
     /**

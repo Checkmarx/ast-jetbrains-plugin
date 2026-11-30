@@ -34,6 +34,22 @@ public final class AiAgentLoginResolver {
     public static AiAgentResolution resolve(@Nullable Project project, GlobalSettingsState state) {
         List<AiAgent> installedAgents = AiAgent.installedAgents(project);
 
+        // Preserve explicit selections across sign-in attempts, including while the plugin is missing.
+        AiAgent chosenBeforeLogin = state.isAiAgentChosenBeforeLogin()
+                ? AiAgent.tryResolveConfigured(state.getAiAgent()).orElse(null) : null;
+        if (chosenBeforeLogin != null) {
+            if (installedAgents.contains(chosenBeforeLogin)) {
+                LOGGER.info("AI-Agents: Keeping " + chosenBeforeLogin.name() + ", chosen before login");
+                return new AiAgentResolution(chosenBeforeLogin, null, null);
+            }
+            LOGGER.warn("AI-Agents: " + chosenBeforeLogin.name() + " was chosen before login but is not installed;"
+                    + " keeping the choice and skipping automatic MCP setup");
+            return new AiAgentResolution(chosenBeforeLogin,
+                    Bundle.message(Resource.AI_AGENT_CHOSEN_NOT_INSTALLED, chosenBeforeLogin.getAgentName(),
+                            DevAssistUtils.getCustomPluginDisplayName()),
+                    Bundle.message(Resource.WELCOME_AGENT_NOT_CONNECTED_TITLE), true);
+        }
+
         if (installedAgents.isEmpty()) {
             // Nothing is installed at all: still park a sensible default in settings for once the
             // user installs something, based purely on IDE-version eligibility.

@@ -5,6 +5,7 @@ import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.nio.file.CopyOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -37,6 +38,7 @@ class McpSettingsInjectorTest {
             filesMock.when(() -> Files.exists(any(Path.class))).thenReturn(false);
             filesMock.when(() -> Files.createDirectories(any(Path.class))).thenReturn(mock(Path.class));
             filesMock.when(() -> Files.writeString(any(Path.class), any(CharSequence.class))).thenReturn(mock(Path.class));
+            filesMock.when(() -> Files.move(any(Path.class), any(Path.class), any(CopyOption[].class))).thenAnswer(inv -> inv.getArgument(1));
 
             utilsMock.when(Utils::getPluginDisplayName).thenReturn("TestPlugin");
 
@@ -55,6 +57,7 @@ class McpSettingsInjectorTest {
             filesMock.when(() -> Files.exists(any(Path.class))).thenReturn(true);
             filesMock.when(() -> Files.readString(any(Path.class))).thenReturn(existingJson);
             filesMock.when(() -> Files.writeString(any(Path.class), any(CharSequence.class))).thenReturn(mock(Path.class));
+            filesMock.when(() -> Files.move(any(Path.class), any(Path.class), any(CopyOption[].class))).thenAnswer(inv -> inv.getArgument(1));
 
             assertTrue(McpSettingsInjector.uninstallFromCopilot());
         }
@@ -83,6 +86,7 @@ class McpSettingsInjectorTest {
             filesMock.when(() -> Files.exists(any(Path.class))).thenReturn(false);
             filesMock.when(() -> Files.createDirectories(any(Path.class))).thenReturn(mock(Path.class));
             filesMock.when(() -> Files.writeString(any(Path.class), any(CharSequence.class))).thenReturn(mock(Path.class));
+            filesMock.when(() -> Files.move(any(Path.class), any(Path.class), any(CopyOption[].class))).thenAnswer(inv -> inv.getArgument(1));
 
             utilsMock.when(Utils::getPluginDisplayName).thenReturn("TestPlugin");
 
@@ -103,6 +107,7 @@ class McpSettingsInjectorTest {
             filesMock.when(() -> Files.exists(any(Path.class))).thenReturn(false);
             filesMock.when(() -> Files.createDirectories(any(Path.class))).thenReturn(mock(Path.class));
             filesMock.when(() -> Files.writeString(any(Path.class), any(CharSequence.class))).thenReturn(mock(Path.class));
+            filesMock.when(() -> Files.move(any(Path.class), any(Path.class), any(CopyOption[].class))).thenAnswer(inv -> inv.getArgument(1));
             utilsMock.when(Utils::getPluginDisplayName).thenReturn("TestPlugin");
 
             // Token with non-checkmarx issuer → deriveBaseUrlFromIssuer returns fallback
@@ -122,6 +127,7 @@ class McpSettingsInjectorTest {
             filesMock.when(() -> Files.exists(any(Path.class))).thenReturn(false);
             filesMock.when(() -> Files.createDirectories(any(Path.class))).thenReturn(mock(Path.class));
             filesMock.when(() -> Files.writeString(any(Path.class), any(CharSequence.class))).thenReturn(mock(Path.class));
+            filesMock.when(() -> Files.move(any(Path.class), any(Path.class), any(CopyOption[].class))).thenAnswer(inv -> inv.getArgument(1));
             utilsMock.when(Utils::getPluginDisplayName).thenReturn("TestPlugin");
 
             // Token payload without "iss" field → tryExtractIssuer returns null → fallback used
@@ -167,6 +173,7 @@ class McpSettingsInjectorTest {
             filesMock.when(() -> Files.readString(any(Path.class))).thenReturn(jsonWithComments);
             filesMock.when(() -> Files.createDirectories(any(Path.class))).thenReturn(mock(Path.class));
             filesMock.when(() -> Files.writeString(any(Path.class), any(CharSequence.class))).thenReturn(mock(Path.class));
+            filesMock.when(() -> Files.move(any(Path.class), any(Path.class), any(CopyOption[].class))).thenAnswer(inv -> inv.getArgument(1));
 
             assertTrue(McpSettingsInjector.installForCopilot(null));
         }
