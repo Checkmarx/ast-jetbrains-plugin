@@ -464,7 +464,6 @@ All telemetry calls are asynchronous via `CompletableFuture` and use `CxWrapperF
 | `test-ui-ubuntu.yml` | Manual | Platform-specific UI tests (Ubuntu) |
 | `test-ui-mac.yml` | Manual | Platform-specific UI tests (macOS) |
 | `test-ui-windows.yml` | Manual | Platform-specific UI tests (Windows) |
-| `checkmarx-one-scan.yml` | Daily schedule | Security scanning of the plugin codebase via Checkmarx One |
 | `scan-github-action.yml` | PR, manual | Zizmor linter for GitHub Actions security scanning |
 | `manual-tag.yml` | Manual | Manual tagging and release triggering |
 | `delete-dev-releases.yml` | Manual | Cleanup of old development releases |
@@ -476,6 +475,7 @@ All telemetry calls are asynchronous via `CompletableFuture` and use `CxWrapperF
 - `nightly.yml` — Nightly builds and tagging 
 - `issue-automation.yml` — Jira issue automation 
 - `update-wrapper-version.yml` — Auto-update CLI wrapper version 
+- `checkmarx-one-scan.yml` — Daily Checkmarx One scan of the plugin codebase
 ---
 
 ## Do Not (AI Assistant Rules)
