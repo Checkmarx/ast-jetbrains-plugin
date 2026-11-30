@@ -38,6 +38,18 @@ public enum DevAssistSeverityThreshold {
                 .collect(Collectors.toList());
     }
 
+    public boolean includes(@Nullable String severity) {
+        if (severity == null || severity.isBlank()) {
+            return true;
+        }
+        String trimmed = severity.trim();
+        return Arrays.stream(values())
+                .filter(level -> level.name().equalsIgnoreCase(trimmed))
+                .findFirst()
+                .map(level -> level.ordinal() <= ordinal())
+                .orElse(true);
+    }
+
     @NotNull
     public static DevAssistSeverityThreshold fromValue(@Nullable String value) {
         if (value == null || value.isBlank()) {

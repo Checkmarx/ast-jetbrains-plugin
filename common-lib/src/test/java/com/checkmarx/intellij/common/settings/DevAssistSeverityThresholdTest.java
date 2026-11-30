@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DevAssistSeverityThresholdTest {
 
@@ -45,6 +47,25 @@ class DevAssistSeverityThresholdTest {
         assertEquals(List.of("Critical"), DevAssistSeverityThreshold.CRITICAL.getIncludedLabels());
         assertEquals(List.of("Critical", "High"), DevAssistSeverityThreshold.HIGH.getIncludedLabels());
         assertEquals(List.of("Critical", "High", "Medium", "Low", "Info"), DevAssistSeverityThreshold.INFO.getIncludedLabels());
+    }
+
+    @Test
+    void includes_levelsAtOrAboveThreshold() {
+        assertTrue(DevAssistSeverityThreshold.HIGH.includes("Critical"));
+        assertTrue(DevAssistSeverityThreshold.HIGH.includes("HIGH"));
+        assertFalse(DevAssistSeverityThreshold.HIGH.includes("Medium"));
+        assertFalse(DevAssistSeverityThreshold.HIGH.includes(" low "));
+        assertFalse(DevAssistSeverityThreshold.CRITICAL.includes("High"));
+        assertTrue(DevAssistSeverityThreshold.INFO.includes("Info"));
+    }
+
+    @Test
+    void includes_maliciousMissingAndUnknownSeverities() {
+        assertTrue(DevAssistSeverityThreshold.CRITICAL.includes("Malicious"));
+        assertTrue(DevAssistSeverityThreshold.CRITICAL.includes(null));
+        assertTrue(DevAssistSeverityThreshold.CRITICAL.includes(""));
+        assertTrue(DevAssistSeverityThreshold.CRITICAL.includes("Unknown"));
+        assertTrue(DevAssistSeverityThreshold.CRITICAL.includes("OK"));
     }
 
     @Test
