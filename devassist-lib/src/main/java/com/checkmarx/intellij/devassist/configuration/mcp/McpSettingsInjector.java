@@ -290,7 +290,7 @@ public final class McpSettingsInjector {
     }
 
     static boolean removeCheckmarxServer(Path configPath) throws Exception {
-        return updateCheckmarxEntry(configPath, readConfig(configPath, "servers"), getMCPServerKey(), null);
+        return updateCheckmarxEntry(configPath, readConfigForRemoval(configPath, "servers"), getMCPServerKey(), null);
     }
 
     /**
@@ -322,7 +322,7 @@ public final class McpSettingsInjector {
     }
 
     static boolean removeCheckmarxServerStandardSchema(Path configPath) throws Exception {
-        return updateCheckmarxEntry(configPath, readConfig(configPath, "mcpServers"), getMCPServerKey(), null);
+        return updateCheckmarxEntry(configPath, readConfigForRemoval(configPath, "mcpServers"), getMCPServerKey(), null);
     }
 
     private static boolean updateCheckmarxEntry(Path path, LoadedConfig config, String key,
@@ -372,6 +372,23 @@ public final class McpSettingsInjector {
         Map<String, Object> updated = unsaved == null ? null : parseConfig(path, rootKey, unsaved, true);
         Map<String, Object> installed = readDiskConfig(path, rootKey);
         return new LoadedConfig(rootKey, updated == null ? installed : updated, installed, unsaved);
+    }
+
+    /**
+     * Like {@link #readConfig}, but invalid unsaved editor text doesn't block a removal: the entry is
+     * removed from the file on disk and the unsaved changes are left to IntelliJ's conflict handling,
+     * so logout never leaves a token on disk because of a half-edited file.
+     */
+    private static LoadedConfig readConfigForRemoval(Path path, String rootKey) throws McpConfigUnreadableException {
+        try {
+            return readConfig(path, rootKey);
+        } catch (McpConfigUnreadableException e) {
+            if (McpConfigIdeSync.unsavedText(path) == null) {
+                throw e; // the file on disk itself is unreadable
+            }
+            LOG.warn(e.getMessage() + "; removing the Checkmarx entry from the file on disk instead");
+            return new LoadedConfig(rootKey, readDiskConfig(path, rootKey), readDiskConfig(path, rootKey), null);
+        }
     }
 
     private static Map<String, Object> readDiskConfig(Path path, String rootKey) throws McpConfigUnreadableException {
@@ -553,7 +570,7 @@ public final class McpSettingsInjector {
      */
     public static boolean uninstallTokenEntryFromCopilot() throws Exception {
         Path path = resolveCopilotMcpConfigPath();
-        LoadedConfig config = readConfig(path, "servers");
+        LoadedConfig config = readConfigForRemoval(path, "servers");
         String key = getMCPServerKey();
         Object installed = servers(config.diskRoot, config.rootKey).get(key);
         Object edited = servers(config.root, config.rootKey).get(key);

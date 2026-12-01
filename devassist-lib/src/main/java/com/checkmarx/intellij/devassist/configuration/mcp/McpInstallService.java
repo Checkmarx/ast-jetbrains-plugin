@@ -10,6 +10,7 @@ import com.checkmarx.intellij.devassist.aiagents.McpPendingCleanup;
 import com.checkmarx.intellij.devassist.aiagents.McpSettingsSnapshot;
 import com.checkmarx.intellij.devassist.aiagents.McpSwitchResult;
 import com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome;
+import com.intellij.openapi.diagnostic.ControlFlowException;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.startup.StartupActivity;
@@ -17,6 +18,7 @@ import com.intellij.util.concurrency.AppExecutorUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -95,8 +97,9 @@ public final class McpInstallService implements StartupActivity.DumbAware {
         }
 
         McpSettingsSnapshot snapshot = McpSettingsSnapshot.capture(state);
-        if (snapshot.isAgentChosenBeforeLogin() && !snapshot.getAgent().isInstalled(project)) {
-            LOG.debug("MCP auto-install skipped: the chosen AI assistant's plugin is not installed.");
+        if (isMissing(snapshot.getAgent(), project)) {
+            // Also keeps a pending switch's cleanup, so the previous assistant's working entry stays
+            LOG.debug("MCP auto-install skipped: the selected AI assistant's plugin is not installed.");
             return null;
         }
         McpHandoff handoff = newConfiguredHandoff(token, state, session, snapshot);
@@ -113,6 +116,19 @@ public final class McpInstallService implements StartupActivity.DumbAware {
                 });
     }
 
+    /** True only if the agent's plugin is known to be missing; if that can't be checked, startup goes ahead. */
+    private static boolean isMissing(@NotNull AiAgent agent, @Nullable Project project) {
+        try {
+            return !agent.isInstalled(project);
+        } catch (RuntimeException e) {
+            if (e instanceof ControlFlowException) {
+                throw e;
+            }
+            LOG.debug("Could not check whether " + agent.getAgentName() + " is installed; installing MCP anyway", e);
+            return false;
+        }
+    }
+
     /** Also removes the entry an unfinished agent switch left behind, so a retried install finishes it. */
     public static McpHandoff newHandoff(@NotNull McpInstallRequest install, @NotNull GlobalSettingsState state) {
         return McpHandoff.withPendingCleanup(install, McpPendingCleanup.current(state));
@@ -127,8 +143,37 @@ public final class McpInstallService implements StartupActivity.DumbAware {
         return newConfiguredHandoff(credential, state, session, McpSettingsSnapshot.capture(state));
     }
 
+    /**
+     * Builds the handoff for the saved assistant and mode and runs it on {@code executor}, since
+     * building it may read Copilot's config. Its place in the request order and the settings it
+     * applies to are taken now, when the user acts: it resolves to null, writing nothing, if the
+     * session ended, the settings changed, or a newer request (e.g. Install MCP) was made meanwhile.
+     */
+    public static CompletableFuture<McpSwitchResult> configuredHandoffAsync(@NotNull String credential,
+                                                                            @NotNull GlobalSettingsState state,
+                                                                            long session, @NotNull Executor executor) {
+        McpSettingsSnapshot snapshot = McpSettingsSnapshot.capture(state);
+        Map<AiAgent, Long> ticket = AiAgent.mcpRequestTicket();
+        return CompletableFuture.supplyAsync(() -> {
+            McpHandoff handoff = newConfiguredHandoff(credential, state, session, snapshot, ticket);
+            return handoff == null ? null : finishHandoff(state, handoff, handoff.run());
+        }, executor);
+    }
+
+    public static CompletableFuture<McpSwitchResult> configuredHandoffAsync(@NotNull String credential,
+                                                                            @NotNull GlobalSettingsState state,
+                                                                            long session) {
+        return configuredHandoffAsync(credential, state, session, AppExecutorUtil.getAppExecutorService());
+    }
+
     private static @Nullable McpHandoff newConfiguredHandoff(@NotNull String credential, @NotNull GlobalSettingsState state,
                                                              long session, @NotNull McpSettingsSnapshot snapshot) {
+        return newConfiguredHandoff(credential, state, session, snapshot, null);
+    }
+
+    private static @Nullable McpHandoff newConfiguredHandoff(@NotNull String credential, @NotNull GlobalSettingsState state,
+                                                             long session, @NotNull McpSettingsSnapshot snapshot,
+                                                             @Nullable Map<AiAgent, Long> ticket) {
         // File I/O outside the lock; don't save the mode yet - stale work must leave settings alone
         McpAuthMode mode;
         McpAuthMode modeToSave = null;
@@ -140,7 +185,7 @@ public final class McpInstallService implements StartupActivity.DumbAware {
             modeToSave = decision.save ? decision.mode : null;
         }
         // Under the lock: save the mode and reserve both ids only if session and snapshot are current
-        return AiAgent.newSessionHandoff(credential, mode, modeToSave, session, snapshot, state);
+        return AiAgent.newSessionHandoff(credential, mode, modeToSave, session, snapshot, state, ticket);
     }
 
     /**
@@ -309,6 +354,17 @@ public final class McpInstallService implements StartupActivity.DumbAware {
             state.setMcpAuthMode(decision.mode.name());
         }
         return decision.mode;
+    }
+
+    /** The saved mode, or null if none is saved yet; never reads a file. */
+    public static @Nullable McpAuthMode savedAuthMode(@NotNull GlobalSettingsState state) {
+        String saved = state.getMcpAuthMode();
+        return saved == null || saved.isBlank() ? null : McpAuthMode.fromSettingsValue(saved);
+    }
+
+    /** What an unset mode resolves to, without saving it. Reads Copilot's config, so keep it off the UI thread. */
+    public static McpAuthMode detectUnsetAuthMode() {
+        return decideUnsetAuthMode().mode;
     }
 
     /** The mode for an unset setting, and whether that decision is final (so it should be saved). */

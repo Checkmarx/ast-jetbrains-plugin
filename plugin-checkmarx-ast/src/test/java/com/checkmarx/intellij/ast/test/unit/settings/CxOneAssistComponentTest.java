@@ -365,6 +365,7 @@ class CxOneAssistComponentTest {
         setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
         setField(component, "mcpStatusLabel", new JBLabel());
         when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn("OAUTH"); // a mode is saved, so Apply switches directly
         when(mockState.getContainersTool()).thenReturn("docker");
         when(mockState.isMcpEnabled()).thenReturn(true);
         when(mockState.isApiKeyEnabled()).thenReturn(true);
@@ -428,7 +429,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel label = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Cleanup failed", label.getText());
+        assertEquals(shown("Cleanup failed"), label.getText());
     }
 
     @Test
@@ -560,7 +561,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Install failed", mcpStatusLabel.getText());
+        assertEquals(shown("Install failed"), mcpStatusLabel.getText());
         assertEquals(JBColor.RED, mcpStatusLabel.getForeground());
         assertTrue(mcpStatusLabel.isVisible());
         assertFalse((boolean) getField(component, "mcpInstallInProgress"));
@@ -577,7 +578,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Install failed", mcpStatusLabel.getText());
+        assertEquals(shown("Install failed"), mcpStatusLabel.getText());
     }
 
     @Test
@@ -591,7 +592,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Config saved", mcpStatusLabel.getText());
+        assertEquals(shown("Config saved"), mcpStatusLabel.getText());
         assertEquals(JBColor.GREEN, mcpStatusLabel.getForeground());
     }
 
@@ -606,7 +607,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Up to date", mcpStatusLabel.getText());
+        assertEquals(shown("Up to date"), mcpStatusLabel.getText());
         assertEquals(JBColor.GREEN, mcpStatusLabel.getForeground());
     }
 
@@ -619,7 +620,7 @@ class CxOneAssistComponentTest {
                 "Status message", JBColor.GREEN);
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Status message", mcpStatusLabel.getText());
+        assertEquals(shown("Status message"), mcpStatusLabel.getText());
         assertTrue(mcpStatusLabel.isVisible());
     }
 
@@ -630,7 +631,7 @@ class CxOneAssistComponentTest {
 
         invokePrivate(component, "showMcpStatus",
                 new Class[]{String.class, Color.class},
-                "msg", JBColor.RED);
+                "msg", JBColor.GREEN); // only success messages clear themselves
 
         verify(existingTimer).stop();
         Timer newTimer = (Timer) getField(component, "mcpClearTimer");
@@ -1244,7 +1245,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("MCP disabled", mcpStatusLabel.getText());
+        assertEquals(shown("MCP disabled"), mcpStatusLabel.getText());
         assertTrue(mcpStatusLabel.isVisible());
     }
 
@@ -1657,7 +1658,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Config saved", mcpStatusLabel.getText());
+        assertEquals(shown("Config saved"), mcpStatusLabel.getText());
         assertTrue(mcpStatusLabel.isVisible());
         assertFalse((boolean) getField(component, "mcpInstallInProgress"));
     }
@@ -1695,7 +1696,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Up to date", mcpStatusLabel.getText());
+        assertEquals(shown("Up to date"), mcpStatusLabel.getText());
         assertFalse((boolean) getField(component, "mcpInstallInProgress"));
     }
 
@@ -1735,7 +1736,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel mcpStatusLabel = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("Install failed", mcpStatusLabel.getText());
+        assertEquals(shown("Install failed"), mcpStatusLabel.getText());
         assertFalse((boolean) getField(component, "mcpInstallInProgress"));
     }
 
@@ -2028,14 +2029,17 @@ class CxOneAssistComponentTest {
             }
         }, "startup-auto-install");
         t.start();
-        String lockId = Integer.toHexString(System.identityHashCode(coordinationLock()));
+        int lockId = System.identityHashCode(coordinationLock());
         java.lang.management.ThreadMXBean mx = java.lang.management.ManagementFactory.getThreadMXBean();
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
         while (System.nanoTime() < deadline) {
             if (t.getState() == Thread.State.TERMINATED) return t;
             java.lang.management.ThreadInfo info = mx.getThreadInfo(t.getId());
-            if (info != null && info.getThreadState() == Thread.State.BLOCKED
-                    && info.getLockName() != null && info.getLockName().endsWith("@" + lockId)) {
+            // Compares the lock object itself, not a formatted name; WAITING covers a j.u.c. lock
+            java.lang.management.LockInfo waitingOn = info == null ? null : info.getLockInfo();
+            boolean parked = info != null && (info.getThreadState() == Thread.State.BLOCKED
+                    || info.getThreadState() == Thread.State.WAITING);
+            if (parked && waitingOn != null && waitingOn.getIdentityHashCode() == lockId) {
                 return t;
             }
             Thread.onSpinWait();
@@ -2288,7 +2292,7 @@ class CxOneAssistComponentTest {
         }
 
         JBLabel label = (JBLabel) getField(component, "mcpStatusLabel");
-        assertEquals("File not found", label.getText());
+        assertEquals(shown("File not found"), label.getText());
     }
 
     @Test
@@ -2711,6 +2715,7 @@ class CxOneAssistComponentTest {
         setField(component, "aiAgentCombo", mockCombo("JetBrains AI Assistant"));
         setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
         when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn("OAUTH"); // a mode is saved, so Apply switches directly
         when(mockState.getContainersTool()).thenReturn("docker");
         when(mockState.isMcpEnabled()).thenReturn(true);
         when(mockState.isAuthenticated()).thenReturn(true);
@@ -2976,5 +2981,201 @@ class CxOneAssistComponentTest {
             mcpMock.verify(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.runHandoffAsync(
                     argThat(h -> h.getInstall().getAgent() == AiAgent.GITHUB_COPILOT && h.getPrevious() == null), any()));
         }
+    }
+
+    // ===== Review follow-ups: nothing read or saved by reset, lasting errors, an actionable modified state =====
+
+    private void appWithMessageBus(MockedStatic<ApplicationManager> appMgrMock) {
+        Application mockApp = mock(Application.class);
+        MessageBus mockBus = mock(MessageBus.class);
+        when(mockApp.getMessageBus()).thenReturn(mockBus);
+        when(mockBus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+        appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+    }
+
+    private void detected(long generation, McpAuthMode mode) throws Exception {
+        invokePrivate(component, "applyDetectedAuthMode", new Class[]{long.class, McpAuthMode.class}, generation, mode);
+    }
+
+    private McpAuthMode selectedAuthMode() throws Exception {
+        return (McpAuthMode) invokePrivate(component, "getSelectedAuthMode", new Class[]{});
+    }
+
+    @Test
+    void reset_UnsetAuthMode_ReadsNoMcpConfigAndSavesNothingOnTheUiThread() throws Exception {
+        signedOut("GitHub Copilot", 0);
+        when(mockState.getMcpAuthMode()).thenReturn(null); // an upgrade: no mode saved yet
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
+             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService> install =
+                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.class, CALLS_REAL_METHODS)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appWithMessageBus(appMgrMock);
+            component.reset();
+            // Static mocks see this thread only: Copilot's config is not read here
+            install.verify(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService::detectUnsetAuthMode, never());
+            install.verify(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.resolveAuthMode(any()), never());
+        }
+        verify(mockState, never()).setMcpAuthMode(any());
+    }
+
+    @Test
+    void detectedAuthMode_ShownUnlessTheUserPickedOne_AndIgnoredAfterAnotherReset() throws Exception {
+        signedOut("GitHub Copilot", 0); // OAuth shown while the background detection runs
+        setField(component, "authModeGeneration", 2L);
+        setField(component, "userAuthMode", McpAuthMode.DEFAULT);
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            when(mockState.getMcpAuthMode()).thenReturn(null);
+
+            detected(1L, McpAuthMode.TOKEN);
+            assertNull(getField(component, "savedAuthMode"), "a detection from an earlier reset is ignored");
+
+            detected(2L, McpAuthMode.TOKEN); // an upgrader's Token Based entry
+            assertEquals(McpAuthMode.TOKEN, getField(component, "savedAuthMode"));
+            assertEquals(McpAuthMode.TOKEN, selectedAuthMode());
+            assertFalse(component.isModified(), "showing the detected mode is not a change");
+
+            setField(component, "savedAuthMode", null);
+            setField(component, "mcpAuthModeCombo", statefulAuthModeCombo(0));
+            setField(component, "userAuthMode", McpAuthMode.OAUTH);
+            setField(component, "authModeChangedByUser", true);
+            detected(2L, McpAuthMode.TOKEN);
+            assertEquals(McpAuthMode.OAUTH, selectedAuthMode(), "the user's pick is kept");
+            assertTrue(component.isModified(), "and differs from what Apply would otherwise keep");
+        }
+        verify(mockState, never()).setMcpAuthMode(any());
+    }
+
+    @Test
+    void signedOutApply_BeforeDetectionFinished_LeavesTheModeUnsetAndReadsNoFile() throws Exception {
+        signedOut("GitHub Copilot", 0); // the OAuth placeholder is showing
+        when(mockState.getMcpAuthMode()).thenReturn(null);
+        setField(component, "state", mockState);
+        setField(component, "userAuthMode", McpAuthMode.DEFAULT);
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
+             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService> install =
+                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appWithMessageBus(appMgrMock);
+            component.apply();
+            install.verify(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService::detectUnsetAuthMode, never());
+        }
+        verify(mockState, never()).setMcpAuthMode(any()); // the first sign-in decides it
+        verify(mockState).setAiAgentChosenBeforeLogin(true);
+    }
+
+    @Test
+    void signedInApply_BeforeDetectionFinished_LeavesTheModeToTheBackgroundSetup() throws Exception {
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn(null);
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.isMcpEnabled()).thenReturn(true);
+        when(mockState.isApiKeyEnabled()).thenReturn(true);
+        when(mockState.getMcpPendingCleanupAgent()).thenReturn("JETBRAINS_AI_ASSISTANT"); // unfinished switch
+        setField(component, "state", mockState);
+        setField(component, "mainPanel", new JPanel());
+        GlobalSettingsSensitiveState sensitive = mock(GlobalSettingsSensitiveState.class);
+        when(sensitive.getApiKey()).thenReturn("api-key");
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<GlobalSettingsSensitiveState> sensitiveMock = mockStatic(GlobalSettingsSensitiveState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
+             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService> install =
+                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            sensitiveMock.when(GlobalSettingsSensitiveState::getInstance).thenReturn(sensitive);
+            appWithMessageBus(appMgrMock);
+            install.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
+                            .configuredHandoffAsync(any(), any(), anyLong()))
+                    .thenReturn(new java.util.concurrent.CompletableFuture<>());
+
+            component.apply();
+
+            install.verify(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService::detectUnsetAuthMode, never());
+            install.verify(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
+                    .configuredHandoffAsync(eq("api-key"), eq(mockState), anyLong()));
+            install.verify(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
+                    .runHandoffAsync(any(), any()), never());
+        }
+        verify(mockState, never()).setMcpAuthMode(any()); // decided and saved by the background setup
+    }
+
+    @Test
+    void whileDetecting_AuthModeAndInstallMcpAreDisabled_ThenEnabled() throws Exception {
+        when(mockState.isMcpEnabled()).thenReturn(true);
+        setField(component, "state", mockState);
+        setField(component, "mcpControlsEnabled", true);
+        setField(component, "authModeDetectionPending", true);
+        setField(component, "authModeGeneration", 1L);
+        ComboBox<String> authCombo = statefulAuthModeCombo(0);
+        setField(component, "mcpAuthModeCombo", authCombo);
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<GlobalSettingsSensitiveState> sensitiveMock = mockStatic(GlobalSettingsSensitiveState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            invokePrivate(component, "updateMcpAuthModeControls", new Class[]{});
+            verify(authCombo).setEnabled(false);
+
+            invokePrivate(component, "installMcp", new Class[]{});
+            sensitiveMock.verify(GlobalSettingsSensitiveState::getInstance, never()); // nothing installed
+
+            detected(1L, McpAuthMode.TOKEN);
+            verify(authCombo).setEnabled(true);
+            assertEquals(McpAuthMode.TOKEN, selectedAuthMode(), "the upgrader's Token Based mode, not the placeholder");
+        }
+    }
+
+    @Test
+    void mcpErrorStatus_StaysUntilReplaced_SuccessHidesAfterTimer_DisposeStopsIt() throws Exception {
+        Class<?>[] types = {String.class, Color.class};
+        invokePrivate(component, "showMcpStatus", types, "Could not read mcp.json. Fix it, then try again.", JBColor.RED);
+        JBLabel label = (JBLabel) getField(component, "mcpStatusLabel");
+        assertTrue(label.isVisible());
+        assertTrue(label.getText().startsWith("<html>") && label.getText().contains("Fix it, then try again."),
+                "wrapped like the other help text");
+        assertNull(getField(component, "mcpClearTimer"), "no timer hides an error");
+
+        invokePrivate(component, "showMcpStatus", types, "MCP configuration saved", JBColor.GREEN);
+        javax.swing.Timer timer = (javax.swing.Timer) getField(component, "mcpClearTimer");
+        assertTrue(timer.isRunning(), "a success message still clears itself");
+        component.dispose();
+        assertFalse(timer.isRunning(), "dispose stops the timer");
+    }
+
+    @Test
+    void isModified_PendingSwitch_OnlyWhenApplyCanFinishIt() throws Exception {
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn("OAUTH");
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getMcpPendingCleanupAgent()).thenReturn("JETBRAINS_AI_ASSISTANT"); // unfinished switch
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            when(mockState.isMcpEnabled()).thenReturn(false);
+            assertFalse(component.isModified(), "MCP is off for the tenant, so Apply can't finish it");
+            when(mockState.isMcpEnabled()).thenReturn(true);
+            assertTrue(component.isModified(), "Apply retries the switch");
+        }
+    }
+
+    @Test
+    void applyCredential_ReadsTheCurrentCredentialEachTime() throws Exception {
+        when(mockState.isMcpEnabled()).thenReturn(true);
+        when(mockState.isApiKeyEnabled()).thenReturn(false);
+        setField(component, "state", mockState);
+        GlobalSettingsSensitiveState sensitive = mock(GlobalSettingsSensitiveState.class);
+        when(sensitive.getRefreshToken()).thenReturn("before-rotation", "after-rotation");
+        try (MockedStatic<GlobalSettingsSensitiveState> sensitiveMock = mockStatic(GlobalSettingsSensitiveState.class)) {
+            sensitiveMock.when(GlobalSettingsSensitiveState::getInstance).thenReturn(sensitive);
+            assertEquals("before-rotation", invokePrivate(component, "applyCredential", new Class[]{}));
+            assertEquals("after-rotation", invokePrivate(component, "applyCredential", new Class[]{}),
+                    "a rotated refresh token is used, never a copy taken when the page opened");
+        }
+    }
+
+    /** A status message as the page shows it, wrapped like its help text. */
+    private static String shown(String message) throws Exception {
+        Method wrap = CxOneAssistComponent.class.getDeclaredMethod("wrapHelpText", String.class);
+        wrap.setAccessible(true);
+        return (String) wrap.invoke(null, message);
     }
 }

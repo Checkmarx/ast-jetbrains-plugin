@@ -19,7 +19,7 @@ import com.checkmarx.intellij.devassist.aiagents.AiAgent;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpConfigUnreadableException;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpOAuthTenantUnresolvedException;
-import com.checkmarx.intellij.devassist.aiagents.McpHandoff;
+import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
 import com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
@@ -146,7 +146,7 @@ public class GlobalSettingsComponent implements SettingsComponent {
         state.setBaseUrl(!StringUtils.isBlank(baseUrl) ? baseUrl.trim() : SETTINGS_STATE.getBaseUrl());
         state.setTenant(!StringUtils.isBlank(tenant) ? tenant.trim() : SETTINGS_STATE.getTenant());
 
-        SETTINGS_STATE.apply(state);
+        McpSettingsSave.applyWholeState(SETTINGS_STATE, state);
         SENSITIVE_SETTINGS_STATE.apply(state, getSensitiveStateFromFields());
         messageBus.syncPublisher(SettingsListener.SETTINGS_APPLIED).settingsApplied();
     }
@@ -439,12 +439,12 @@ public class GlobalSettingsComponent implements SettingsComponent {
         }
         // Supersedes older installs/logout cleanup and is superseded by a later Apply, switch or logout.
         // Install and pending switch cleanup are reserved together so a logout can't land between them.
-        McpHandoff handoff = McpInstallService.newConfiguredHandoff(credential, SETTINGS_STATE, mcpSession);
-        if (handoff == null) {
-            return;
-        }
-        McpInstallService.runHandoffAsync(handoff, SETTINGS_STATE)
+        // Built off the UI thread: deciding an unset mode reads Copilot's config.
+        McpInstallService.configuredHandoffAsync(credential, SETTINGS_STATE, mcpSession)
                 .handle((switchResult, error) -> {
+                    if (error == null && switchResult == null) {
+                        return null; // the sign-in session ended before the install was reserved
+                    }
                     if (switchResult != null && switchResult.isSuperseded()) {
                         return null; // a newer request owns the config and its notification
                     }

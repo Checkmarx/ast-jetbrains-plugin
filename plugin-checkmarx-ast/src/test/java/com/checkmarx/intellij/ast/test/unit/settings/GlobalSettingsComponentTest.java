@@ -1724,13 +1724,16 @@ class GlobalSettingsComponentTest {
                     .isAiAssistantAvailable(any())).thenReturn(aiInstalled);
             copilotMock.when(() -> com.checkmarx.intellij.devassist.aiagents.copilot.CopilotIntegration
                     .isCopilotAvailable(any())).thenReturn(copilotInstalled);
+            installMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
+                            .configuredHandoffAsync(any(), any(), anyLong()))
+                    .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
 
             invokePrivate(component, "completeAuthenticationSetup", new Class[]{String.class}, "api-key");
 
             boolean[] scheduled = {true};
             try {
                 installMock.verify(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
-                        .newConfiguredHandoff(any(), any(), anyLong()));
+                        .configuredHandoffAsync(any(), any(), anyLong()));
             } catch (org.mockito.exceptions.base.MockitoAssertionError notCalled) {
                 scheduled[0] = false;
             }
@@ -1739,7 +1742,7 @@ class GlobalSettingsComponentTest {
             verify(mockState, never()).setMcpAuthMode(any());
             verify(mockState).apply(argThat(saved -> saved.isAiAgentChosenBeforeLogin()
                     && savedAgent.equals(saved.getAiAgent()) && "OAUTH".equals(saved.getMcpAuthMode())));
-            verify(mockState, never()).setAiAgentChosenBeforeLogin(false);
+            verify(mockState).setAiAgentChosenBeforeLogin(false); // used by this sign-in only
             return scheduled[0];
         }
     }

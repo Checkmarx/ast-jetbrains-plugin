@@ -46,6 +46,7 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.messages.MessageBusConnection;
 import com.intellij.openapi.util.text.StringUtil;
 import net.miginfocom.swing.MigLayout;
@@ -59,6 +60,7 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 
 /**
@@ -102,8 +104,20 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     /** Mode last picked for an OAuth-capable agent, restored when switching back to one. */
     private McpAuthMode userAuthMode = McpAuthMode.DEFAULT;
 
-    /** Saved auth mode resolved on reset; cached so isModified() doesn't read the Copilot config. */
+    /**
+     * Saved auth mode; for an unset one, what it resolves to once detected in the background (null
+     * until then). Never read from Copilot's config on the UI thread.
+     */
     private McpAuthMode savedAuthMode;
+    /** Increases on every reset, so a detection started by an earlier reset is ignored. */
+    private long authModeGeneration;
+    /** Whether the user picked an auth mode since the last reset; a late detection then leaves it alone. */
+    private boolean authModeChangedByUser;
+    /**
+     * While an unset mode is being detected, the auth-mode dropdown and Install MCP are disabled, so
+     * nothing installs the placeholder shown meanwhile (OAuth) over an upgrader's Token Based entry.
+     */
+    private boolean authModeDetectionPending;
     /** Set while the auth-mode dropdown is changed programmatically. */
     private boolean updatingAuthModeCombo;
     private AiAgent pendingInstallAgent;
@@ -143,6 +157,12 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
 
     @Override
     public void dispose() {
+        if (mcpClearTimer != null) {
+            mcpClearTimer.stop();
+        }
+        if (containerToolTimer != null) {
+            containerToolTimer.stop();
+        }
         if (connection != null) {
             try {
                 connection.dispose();
@@ -239,12 +259,12 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
      * While signed out it only says that sign-in is required.
      */
     private void installMcp() {
-        if (mcpInstallInProgress) {
-            return;
+        if (mcpInstallInProgress || authModeDetectionPending) {
+            return; // the link is disabled until the mode to install is known
         }
         ensureState();
         if (!state.isAuthenticated()) {
-            showMcpStatus(wrapHelpText(Bundle.message(Resource.MCP_AUTH_REQUIRED_TO_INSTALL)), JBColor.RED);
+            showMcpStatus(Bundle.message(Resource.MCP_AUTH_REQUIRED_TO_INSTALL), JBColor.RED);
             return;
         }
         // Check if MCP is enabled at tenant level (this should not happen since button is disabled, but defensive check)
@@ -254,9 +274,8 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         }
 
         // At this point, user should be authenticated (button is disabled otherwise)
-        GlobalSettingsSensitiveState sensitive = GlobalSettingsSensitiveState.getInstance();
-        String credential = state.isApiKeyEnabled() ? sensitive.getApiKey() : sensitive.getRefreshToken();
-        if (credential == null || credential.isBlank()) {
+        String credential = readCredential(state);
+        if (credential == null) {
             return;
         }
 
@@ -313,15 +332,44 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         }
     }
 
-    /** Read before the save step because it may hit the password store, so never under the lock. */
     @Nullable
     private String applyCredential() {
         if (!state.isMcpEnabled() || !state.isAuthenticated()) {
             return null;
         }
+        return readCredential(state);
+    }
+
+    /**
+     * The current credential. The sensitive state keeps it in memory (loaded from the password store
+     * once), so this is cheap on the UI thread and never stale.
+     */
+    @Nullable
+    private static String readCredential(GlobalSettingsState settings) {
         GlobalSettingsSensitiveState sensitive = GlobalSettingsSensitiveState.getInstance();
-        String credential = state.isApiKeyEnabled() ? sensitive.getApiKey() : sensitive.getRefreshToken();
+        String credential = settings.isApiKeyEnabled() ? sensitive.getApiKey() : sensitive.getRefreshToken();
         return credential == null || credential.isBlank() ? null : credential;
+    }
+
+    /** Seam so tests can run background reads inline. */
+    Executor backgroundExecutor() {
+        return AppExecutorUtil.getAppExecutorService();
+    }
+
+    /**
+     * Apply with the mode still undecided: the saved assistant's MCP setup, deciding the mode and
+     * finishing any pending switch, runs in the background, ordered as of this Apply.
+     */
+    private void runConfiguredSetupInBackground(String credential) {
+        McpInstallService.configuredHandoffAsync(credential, state, AiAgent.currentMcpSession())
+                .whenComplete((result, error) -> SwingUtilities.invokeLater(() -> {
+                    if (error == null && (result == null || result.isSuperseded())) {
+                        return; // a newer request or logout owns the config and its status
+                    }
+                    Throwable failure = error != null ? error
+                            : result.getInstallError() != null ? result.getInstallError() : result.getCleanupError();
+                    handleMcpResult(failure == null ? outcomeToChanged(result.getInstallOutcome()) : null, failure);
+                }));
     }
 
     private void runHandoffInBackground(McpHandoff handoff) {
@@ -348,8 +396,8 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         } else if (installError != null) {
             LOGGER.warn("[CxOneAssist] Could not configure MCP for " + install.getAgent().getAgentName()
                     + "; kept the " + previousAgent.getAgentName() + " entry: " + installError.getMessage());
-            showMcpStatus(wrapHelpText(Bundle.message(Resource.MCP_AGENT_SWITCH_FAILED,
-                    install.getAgent().getAgentName(), previousAgent.getAgentName(), installErrorReason(installError))),
+            showMcpStatus(Bundle.message(Resource.MCP_AGENT_SWITCH_FAILED,
+                    install.getAgent().getAgentName(), previousAgent.getAgentName(), installErrorReason(installError)),
                     JBColor.RED);
         } else if (result.isCleanupFailed()) {
             LOGGER.warn("[CxOneAssist] Could not remove the " + previousAgent.getAgentName() + " MCP entry",
@@ -423,10 +471,9 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
 
         McpConfigUnreadableException unreadable = McpConfigUnreadableException.find(throwable);
         if (unreadable != null) {
-            showMcpStatus(wrapHelpText(Bundle.message(Resource.MCP_CONFIG_UNREADABLE, unreadable.getConfigPath())),
-                    JBColor.RED);
+            showMcpStatus(Bundle.message(Resource.MCP_CONFIG_UNREADABLE, unreadable.getConfigPath()), JBColor.RED);
         } else if (McpOAuthTenantUnresolvedException.find(throwable) != null) {
-            showMcpStatus(wrapHelpText(Bundle.message(Resource.MCP_OAUTH_TENANT_UNRESOLVED)), JBColor.RED);
+            showMcpStatus(Bundle.message(Resource.MCP_OAUTH_TENANT_UNRESOLVED), JBColor.RED);
         } else if (throwable != null || changed == null) {
             showMcpStatus(Bundle.message(Resource.MCP_INSTALL_ERROR), JBColor.RED);
         } else if (changed) {
@@ -436,20 +483,32 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         }
     }
 
+    /** Wraps the message; errors stay until the next status or user action, since they say what to do. */
     private void showMcpStatus(String message, Color color) {
-        mcpStatusLabel.setText(message);
+        mcpStatusLabel.setText(wrapHelpText(message));
         mcpStatusLabel.setForeground(color);
         mcpStatusLabel.setVisible(true);
 
         if (mcpClearTimer != null) {
             mcpClearTimer.stop();
         }
-        mcpClearTimer = new Timer(5000, e -> {
-            mcpStatusLabel.setVisible(false);
-            mcpStatusLabel.setText("");
-        });
+        if (JBColor.RED.equals(color)) {
+            return;
+        }
+        mcpClearTimer = new Timer(5000, e -> hideMcpStatus());
         mcpClearTimer.setRepeats(false);
         mcpClearTimer.start();
+    }
+
+    private void hideMcpStatus() {
+        if (mcpClearTimer != null) {
+            mcpClearTimer.stop();
+        }
+        if (StringUtil.isEmpty(mcpStatusLabel.getText())) {
+            return; // nothing shown
+        }
+        mcpStatusLabel.setVisible(false);
+        mcpStatusLabel.setText("");
     }
 
     private void showContainerEngineStatus(String message, Color color) {
@@ -532,7 +591,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
             LOGGER.warn("[CxOneAssist] mcp.json not found at: " + path);
             ensureState();
             showMcpStatus(state.isAuthenticated() ? Bundle.message(Resource.MCP_NOT_FOUND)
-                    : wrapHelpText(Bundle.message(Resource.MCP_CONFIG_MISSING_SIGNED_OUT, agent.getAgentName())),
+                    : Bundle.message(Resource.MCP_CONFIG_MISSING_SIGNED_OUT, agent.getAgentName()),
                     JBColor.RED);
             return;
         }
@@ -573,8 +632,8 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
                 || !Objects.equals(aiAgentToSettingsValue((String) aiAgentCombo.getSelectedItem()),
                         AiAgent.fromSettingsValue(state.getAiAgent()).name())
                 || isAuthModeModified()
-                // An unfinished agent switch: Apply retries it
-                || hasPendingCleanup();
+                // An unfinished agent switch: Apply retries it, which needs MCP enabled for the tenant
+                || state.isMcpEnabled() && hasPendingCleanup();
     }
 
     /** Compares effective modes, so an agent forced to Token Based isn't modified by a saved OAuth preference. */
@@ -591,6 +650,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     @Override
     public void apply() throws ConfigurationException {
         ensureState();
+        hideMcpStatus(); // an earlier error no longer applies; this Apply reports its own result
         if (!state.isAuthenticated()) {
             applySignedOut();
             return;
@@ -617,8 +677,9 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         boolean agentChanged = previousAgent != newAgent;
 
         McpAuthMode previousAuthMode = savedAuthMode();
-        McpAuthMode newAuthMode = authModeToSave();
-        boolean effectiveAuthModeChanged = previousAuthMode != newAuthMode
+        // Null while still undecided: never save the placeholder shown during detection
+        McpAuthMode newAuthMode = isAuthModeUndecided() ? null : authModeToSave();
+        boolean effectiveAuthModeChanged = newAuthMode != null && previousAuthMode != newAuthMode
                 && newAgent.effectiveAuthMode(previousAuthMode) != newAgent.effectiveAuthMode(newAuthMode);
         // A running manual install may use an older mode: re-install, superseding it so the latest Apply wins
         boolean pendingInstallForNewAgent = mcpInstallInProgress && pendingInstallAgent == newAgent;
@@ -629,9 +690,13 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         // Saved in one step under the lock; the previous agent's entry is removed only after the new one is written
         McpHandoff handoff = McpSettingsSave.saveApplied(state, previousAgent, newAgent, newAuthMode,
                 credential, reinstall);
-        savedAuthMode = newAuthMode;
+        if (newAuthMode != null) {
+            savedAuthMode = newAuthMode;
+        }
         if (handoff != null) {
             runHandoffInBackground(handoff);
+        } else if (newAuthMode == null && credential != null) {
+            runConfiguredSetupInBackground(credential); // decides the mode off the UI thread
         }
         if (restartResult == 0) {
             ApplicationManagerEx.getApplicationEx().restart(true);
@@ -653,10 +718,13 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     private void applySignedOut() {
         AiAgent previousAgent = AiAgent.fromSettingsValue(state.getAiAgent());
         AiAgent newAgent = selectedAgent();
-        McpAuthMode newAuthMode = authModeToSave();
+        // Still undecided: left unset, so the first sign-in decides it
+        McpAuthMode newAuthMode = isAuthModeUndecided() ? null : authModeToSave();
         int restartResult = previousAgent != newAgent ? confirmAgentChange(newAgent) : 1;
         McpSettingsSave.saveSignedOut(state, previousAgent, newAgent, newAuthMode);
-        savedAuthMode = newAuthMode;
+        if (newAuthMode != null) {
+            savedAuthMode = newAuthMode;
+        }
         ApplicationManager.getApplication().getMessageBus()
                 .syncPublisher(SettingsListener.SETTINGS_APPLIED)
                 .settingsApplied();
@@ -679,9 +747,56 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         return savedAuthMode != null ? savedAuthMode : McpAuthMode.fromSettingsValue(state.getMcpAuthMode());
     }
 
-    /** Seam over {@link McpInstallService#resolveAuthMode} (may read Copilot's config) so tests can stub it. */
+    /** No mode is saved, detection hasn't produced one, and the user hasn't picked one. */
+    private boolean isAuthModeUndecided() {
+        return savedAuthMode == null && !authModeChangedByUser && StringUtil.isEmpty(state.getMcpAuthMode());
+    }
+
+    /** The saved mode, or null if none is saved yet; reads no file. */
     McpAuthMode resolveSavedAuthMode() {
-        return McpInstallService.resolveAuthMode(state);
+        return McpInstallService.savedAuthMode(state);
+    }
+
+    /** Seam over {@link McpInstallService#detectUnsetAuthMode}, which reads Copilot's config. */
+    McpAuthMode detectUnsetAuthMode() {
+        return McpInstallService.detectUnsetAuthMode();
+    }
+
+    /**
+     * Shows what an unset mode resolves to (Token Based if Copilot already has a Token Based entry)
+     * without saving it; startup or the next Apply saves it.
+     */
+    private void detectUnsetAuthModeInBackground(long generation) {
+        try {
+            CompletableFuture.supplyAsync(this::detectUnsetAuthMode, backgroundExecutor())
+                    .handle((mode, error) -> {
+                        if (error != null) {
+                            LOGGER.warn("[CxOneAssist] Could not detect the MCP authentication mode", error);
+                        }
+                        return mode;
+                    })
+                    .thenAccept(mode -> SwingUtilities.invokeLater(() -> applyDetectedAuthMode(generation, mode)));
+        } catch (RuntimeException e) {
+            LOGGER.warn("[CxOneAssist] Could not detect the MCP authentication mode", e);
+            applyDetectedAuthMode(generation, null);
+        }
+    }
+
+    /** Ends detection; a null mode (failed) stays undecided, so Apply leaves it to the background setup. */
+    void applyDetectedAuthMode(long generation, @Nullable McpAuthMode detected) {
+        if (generation != authModeGeneration) {
+            return; // a later reset started its own detection
+        }
+        authModeDetectionPending = false;
+        // Install MCP or Apply may already have set the mode
+        if (detected != null && savedAuthMode == null) {
+            savedAuthMode = detected;
+            if (!authModeChangedByUser) {
+                userAuthMode = detected;
+                syncAuthModeWithAgent();
+            }
+        }
+        updateMcpAuthModeControls();
     }
 
     @Override
@@ -698,13 +813,19 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         iacCheckbox.setSelected(state.isIacRealtime());
         containersToolCombo.setSelectedItem(state.getContainersTool());
         // Set before the agent dropdown, whose listener derives the displayed mode from it
+        long generation = ++authModeGeneration;
+        authModeChangedByUser = false;
         savedAuthMode = resolveSavedAuthMode();
-        userAuthMode = savedAuthMode;
+        authModeDetectionPending = savedAuthMode == null;
+        userAuthMode = savedAuthMode();
         aiAgentCombo.setSelectedItem(aiAgentToLabel(state.getAiAgent()));
         syncAuthModeWithAgent();
 
         updateAssistState();
         updateMcpAuthModeControls();
+        if (authModeDetectionPending) {
+            detectUnsetAuthModeInBackground(generation);
+        }
     }
 
     McpAuthMode getSelectedAuthMode() {
@@ -748,6 +869,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         }
         if (selectedAgent().supportsMcpOAuth()) {
             userAuthMode = getSelectedAuthMode();
+            authModeChangedByUser = true;
         }
         updateMcpAuthModeControls();
     }
@@ -764,7 +886,8 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     private void updateMcpAuthModeControls() {
         AiAgent agent = selectedAgent();
         boolean oauthSupported = agent.supportsMcpOAuth();
-        mcpAuthModeCombo.setEnabled(mcpControlsEnabled && oauthSupported);
+        boolean controlsReady = mcpControlsEnabled && !authModeDetectionPending;
+        mcpAuthModeCombo.setEnabled(controlsReady && oauthSupported);
         String hint = null;
         if (!oauthSupported) {
             hint = Bundle.message(Resource.MCP_AUTH_MODE_OAUTH_UNSUPPORTED, agent.getAgentName());
@@ -775,7 +898,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         mcpAuthModeHint.setText(hint == null ? "" : wrapHelpText(hint));
         mcpAuthModeHint.setVisible(hint != null);
         if (installMcpLink != null) {
-            installMcpLink.setEnabled(mcpControlsEnabled);
+            installMcpLink.setEnabled(controlsReady);
         }
     }
 

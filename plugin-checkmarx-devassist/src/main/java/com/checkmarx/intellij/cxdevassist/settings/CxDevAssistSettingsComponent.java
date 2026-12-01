@@ -14,7 +14,7 @@ import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
-import com.checkmarx.intellij.devassist.aiagents.McpHandoff;
+import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
 import com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpConfigUnreadableException;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService;
@@ -108,7 +108,7 @@ public class CxDevAssistSettingsComponent implements SettingsComponent {
         state.setValidationExpiry(globalSettingsState.getValidationExpiry());
         state.setValidationMessage(globalSettingsState.getValidationMessage());
         state.setLastValidationSuccess(globalSettingsState.isLastValidationSuccess());
-        globalSettingsState.apply(state);
+        McpSettingsSave.applyWholeState(globalSettingsState, state);
         globalSettingsSensitiveState.apply(state, getSensitiveStateFromFields());
         messageBus.syncPublisher(SettingsListener.SETTINGS_APPLIED).settingsApplied();
     }
@@ -363,12 +363,12 @@ public class CxDevAssistSettingsComponent implements SettingsComponent {
         if (credential == null || credential.isBlank()) {
             return;
         }
-        McpHandoff handoff = McpInstallService.newConfiguredHandoff(credential, globalSettingsState, mcpSession);
-        if (handoff == null) {
-            return;
-        }
-        McpInstallService.runHandoffAsync(handoff, globalSettingsState)
+        // Built off the UI thread: deciding an unset mode reads Copilot's config.
+        McpInstallService.configuredHandoffAsync(credential, globalSettingsState, mcpSession)
                 .handle((switchResult, error) -> {
+                    if (error == null && switchResult == null) {
+                        return null; // the sign-in session ended before the install was reserved
+                    }
                     if (switchResult != null && switchResult.isSuperseded()) {
                         return null; // a newer request owns the config and its notification
                     }

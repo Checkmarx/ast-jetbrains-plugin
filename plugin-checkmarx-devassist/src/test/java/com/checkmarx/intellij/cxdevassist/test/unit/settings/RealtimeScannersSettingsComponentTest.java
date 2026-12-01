@@ -312,6 +312,7 @@ class RealtimeScannersSettingsComponentTest {
         setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
         setField(component, "mcpStatusLabel", new JBLabel());
         when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn("OAUTH"); // a mode is saved, so Apply switches directly
         when(mockState.getContainersTool()).thenReturn("docker");
         when(mockState.isMcpEnabled()).thenReturn(true);
         when(mockState.isApiKeyEnabled()).thenReturn(true);
@@ -372,7 +373,7 @@ class RealtimeScannersSettingsComponentTest {
         }
 
         JBLabel label = getField(component, "mcpStatusLabel");
-        assertEquals("Cleanup failed", label.getText());
+        assertEquals(shown("Cleanup failed"), label.getText());
     }
 
     // ===== openMcpJson() fallback =====
@@ -595,7 +596,7 @@ class RealtimeScannersSettingsComponentTest {
             m.invoke(component, null, new RuntimeException("test"));
         }
 
-        assertEquals("Install failed", mcpStatusLabel.getText());
+        assertEquals(shown("Install failed"), mcpStatusLabel.getText());
         assertFalse((boolean) getField(component, "mcpInstallInProgress"));
     }
 
@@ -613,7 +614,7 @@ class RealtimeScannersSettingsComponentTest {
             m.invoke(component, Boolean.TRUE, null);
         }
 
-        assertEquals("Config saved", mcpStatusLabel.getText());
+        assertEquals(shown("Config saved"), mcpStatusLabel.getText());
     }
 
     @Test
@@ -630,7 +631,7 @@ class RealtimeScannersSettingsComponentTest {
             m.invoke(component, Boolean.FALSE, null);
         }
 
-        assertEquals("Up to date", mcpStatusLabel.getText());
+        assertEquals(shown("Up to date"), mcpStatusLabel.getText());
     }
 
     // ===== showContainerEngineStatus() =====
@@ -968,7 +969,7 @@ class RealtimeScannersSettingsComponentTest {
             m.invoke(component);
         }
 
-        assertEquals("MCP disabled", mcpStatusLabel.getText());
+        assertEquals(shown("MCP disabled"), mcpStatusLabel.getText());
         assertTrue(mcpStatusLabel.isVisible());
     }
 
@@ -1055,5 +1056,12 @@ class RealtimeScannersSettingsComponentTest {
         }
 
         assertEquals("podman", getField(component, "lastNotificationEngine"));
+    }
+
+    /** A status message as the page shows it, wrapped like its help text. */
+    private static String shown(String message) throws Exception {
+        Method wrap = RealtimeScannersSettingsComponent.class.getDeclaredMethod("wrapHelpText", String.class);
+        wrap.setAccessible(true);
+        return (String) wrap.invoke(null, message);
     }
 }

@@ -30,6 +30,7 @@ import java.util.ArrayDeque;
 import java.util.Base64;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -651,8 +652,9 @@ class McpReviewRegressionTest {
             assertNull(startup.resumeAndJoin(), "the old startup must not schedule an install");
 
             ex.runAll();
-            assertNull(copilotEntry(), "logout removed the entry and nothing recreated it");
-            assertTrue(servers(copilot, "servers").containsKey("other"));
+            // Every key, not just KEY: the startup thread doesn't see this test's thread-local Utils mock
+            assertEquals(Set.of("other"), servers(copilot, "servers").keySet(),
+                    "logout removed the entry and nothing recreated it under any name");
         }
 
         @Test
@@ -679,7 +681,7 @@ class McpReviewRegressionTest {
                             "oauth", Map.of("clientId", "cx-mcp-client")),
                     copilotEntry());
             assertFalse(Files.readString(copilot).contains("Authorization"));
-            assertTrue(servers(copilot, "servers").containsKey("other"));
+            assertEquals(Set.of(KEY, "other"), servers(copilot, "servers").keySet());
         }
 
         @Test
@@ -696,7 +698,8 @@ class McpReviewRegressionTest {
 
             assertEquals(McpWriteOutcome.CHANGED, scheduled.get().getInstallOutcome());
             assertTrue(copilotEntry().containsKey("requestInit"));
-            assertTrue(servers(copilot, "servers").containsKey("other"));
+            assertEquals(Set.of(KEY, "other"), servers(copilot, "servers").keySet(),
+                    "written under the plugin's server name");
         }
     }
 
@@ -1320,6 +1323,98 @@ class McpReviewRegressionTest {
                     McpAuthMode.TOKEN, GOOD, false);
             assertNotNull(retry, "a pending switch is finished by Apply");
             assertEquals(AiAgent.JETBRAINS_AI_ASSISTANT, retry.getPrevious());
+        }
+
+        @Test
+        @DisplayName("A signed-in Apply replaces a choice saved before sign-in, so later startups don't skip MCP")
+        void signedInApply_ClearsChoiceSavedBeforeSignIn() {
+            GlobalSettingsState settings = savedSettings("GITHUB_COPILOT", "OAUTH");
+            settings.setAiAgentChosenBeforeLogin(true);
+
+            McpSettingsSave.saveApplied(settings, AiAgent.GITHUB_COPILOT, AiAgent.GITHUB_COPILOT,
+                    McpAuthMode.OAUTH, GOOD, false);
+
+            assertFalse(settings.isAiAgentChosenBeforeLogin());
+        }
+
+        @Test
+        @DisplayName("Whole-settings Apply keeps MCP fields a handoff changed after the copy was taken")
+        void wholeStateApply_KeepsMcpFieldsChangedSinceTheCopy() {
+            GlobalSettingsState settings = savedSettings("GITHUB_COPILOT", "OAUTH");
+            McpPendingCleanup.Marker marker = McpPendingCleanup.mark(settings, AiAgent.JETBRAINS_AI_ASSISTANT);
+            GlobalSettingsState copy = new GlobalSettingsState();
+            copy.loadState(settings); // what a settings page copies before Apply
+            copy.setAdditionalParameters("--debug");
+
+            McpPendingCleanup.clearIfOwned(settings, marker); // a handoff finishes in between
+            McpSettingsSave.applyWholeState(settings, copy);
+
+            assertEquals("", settings.getMcpPendingCleanupAgent(), "the finished cleanup is not brought back");
+            assertEquals("OAUTH", settings.getMcpAuthMode());
+            assertEquals("--debug", settings.getAdditionalParameters(), "the page's own fields are applied");
+        }
+
+        @Test
+        @DisplayName("Sign-in setup built in the background writes nothing once its session has ended")
+        void configuredHandoffAsync_EndedSession_WritesNothing() throws Exception {
+            write(copilot, OTHER_COPILOT);
+            GlobalSettingsState settings = savedSettings("GITHUB_COPILOT", "OAUTH");
+            long ended = AiAgent.beginMcpSession();
+            AiAgent.beginMcpSession(); // a logout or newer sign-in
+
+            assertNull(McpInstallService.configuredHandoffAsync(GOOD, settings, ended, Runnable::run).get());
+            assertEquals(Set.of("other"), servers(copilot, "servers").keySet());
+
+            McpSwitchResult current = McpInstallService.configuredHandoffAsync(GOOD, settings,
+                    AiAgent.currentMcpSession(), Runnable::run).get();
+            assertTrue(current.isComplete());
+            assertEquals(Set.of(KEY, "other"), servers(copilot, "servers").keySet());
+        }
+
+        @Test
+        @DisplayName("Install MCP clicked while the sign-in setup is still queued wins; the older setup writes nothing")
+        void configuredHandoffAsync_NewerManualInstall_Wins() throws Exception {
+            write(copilot, OTHER_COPILOT);
+            GlobalSettingsState settings = savedSettings("GITHUB_COPILOT", "OAUTH");
+            QueuedExecutor ex = new QueuedExecutor();
+            CompletableFuture<McpSwitchResult> signIn = McpInstallService.configuredHandoffAsync(
+                    GOOD, settings, AiAgent.currentMcpSession(), ex);
+
+            // The user then picks Token Based and clicks Install MCP, before the queued setup runs
+            McpInstallRequest manual = AiAgent.GITHUB_COPILOT.newInstallRequest(GOOD, McpAuthMode.TOKEN);
+            ex.runAll();
+
+            assertNull(signIn.get(), "the sign-in setup took no newer place in the order");
+            assertTrue(manual.isLatest());
+            assertEquals(McpWriteOutcome.CHANGED, AiAgent.GITHUB_COPILOT.install(manual));
+            assertTrue(copilotEntry().containsKey("requestInit"), "the user's Token Based entry");
+            assertEquals("OAUTH", settings.getMcpAuthMode(), "and settings are left as they were");
+        }
+
+        @Test
+        @DisplayName("Startup skips a missing assistant and keeps a pending switch, so the working entry stays")
+        void startup_MissingAssistant_KeepsWorkingEntryAndPendingSwitch() throws Exception {
+            copilotOAuthAndAiAssistantTokenInstalled();
+            byte[] copilotBefore = Files.readAllBytes(copilot);
+            byte[] aiBefore = Files.readAllBytes(aiAssistant);
+            // Switched to AI Assistant before sign-in; the first sign-in skipped setup since it is missing
+            GlobalSettingsState settings = savedSettings("JETBRAINS_AI_ASSISTANT", "OAUTH");
+            McpPendingCleanup.mark(settings, AiAgent.GITHUB_COPILOT);
+            settings.setAiAgentChosenBeforeLogin(false); // cleared by that sign-in
+            GlobalSettingsSensitiveState sensitive = mock(GlobalSettingsSensitiveState.class);
+            when(sensitive.getApiKey()).thenReturn(GOOD);
+
+            try (MockedStatic<com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration> ai =
+                         mockStatic(com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration.class,
+                                 CALLS_REAL_METHODS)) {
+                ai.when(() -> com.checkmarx.intellij.devassist.aiagents.aiassistant.AiAssistantIntegration
+                        .isAiAssistantAvailable(any())).thenReturn(false);
+                assertNull(McpInstallService.startupInstall(AiAgent.currentMcpSession(), settings, sensitive, Runnable::run));
+            }
+
+            assertArrayEquals(copilotBefore, Files.readAllBytes(copilot), "Copilot's working entry is kept");
+            assertArrayEquals(aiBefore, Files.readAllBytes(aiAssistant), "nothing written for the missing assistant");
+            assertEquals("GITHUB_COPILOT", settings.getMcpPendingCleanupAgent(), "finished once the assistant is installed");
         }
     }
 

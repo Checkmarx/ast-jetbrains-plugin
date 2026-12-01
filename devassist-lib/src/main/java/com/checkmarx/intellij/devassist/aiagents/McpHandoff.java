@@ -36,6 +36,12 @@ public final class McpHandoff {
         return create(install, marker == null ? null : marker.getAgent(), marker);
     }
 
+    /** For a cleanup id already reserved in the request order, together with the install. */
+    static McpHandoff withReservedCleanup(@NotNull McpInstallRequest install, @NotNull AiAgent previous,
+                                          long cleanupId, @Nullable McpPendingCleanup.Marker marker) {
+        return new McpHandoff(install, previous, cleanupId, marker);
+    }
+
     private static McpHandoff create(McpInstallRequest install, @Nullable AiAgent previous,
                                      @Nullable McpPendingCleanup.Marker marker) {
         if (previous == null || previous == install.getAgent()) {

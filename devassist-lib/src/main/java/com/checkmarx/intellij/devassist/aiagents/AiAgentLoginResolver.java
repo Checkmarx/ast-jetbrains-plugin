@@ -34,8 +34,14 @@ public final class AiAgentLoginResolver {
     public static AiAgentResolution resolve(@Nullable Project project, GlobalSettingsState state) {
         List<AiAgent> installedAgents = AiAgent.installedAgents(project);
 
-        // Preserve explicit selections across sign-in attempts, including while the plugin is missing.
-        AiAgent chosenBeforeLogin = state.isAiAgentChosenBeforeLogin()
+        // A choice saved before sign-in is honored by this sign-in only, even while its plugin is missing;
+        // later sign-ins treat it like any configured agent, so an uninstalled one is replaced.
+        boolean choiceSavedBeforeLogin;
+        synchronized (McpCoordination.LOCK) {
+            choiceSavedBeforeLogin = state.isAiAgentChosenBeforeLogin();
+            state.setAiAgentChosenBeforeLogin(false);
+        }
+        AiAgent chosenBeforeLogin = choiceSavedBeforeLogin
                 ? AiAgent.tryResolveConfigured(state.getAiAgent()).orElse(null) : null;
         if (chosenBeforeLogin != null) {
             if (installedAgents.contains(chosenBeforeLogin)) {

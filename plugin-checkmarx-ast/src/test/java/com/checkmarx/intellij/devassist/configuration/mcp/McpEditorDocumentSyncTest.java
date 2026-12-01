@@ -276,4 +276,18 @@ public class McpEditorDocumentSyncTest extends LocalBasePlatformTest {
         Assertions.assertEquals(onDisk, Files.readString(copilot));
         Assertions.assertEquals(unsaved, document.getText());
     }
+
+    @Test
+    @DisplayName("Logout still removes the token from disk when the unsaved changes aren't valid JSON, keeping those changes")
+    public void logout_InvalidUnsavedText_RemovesDiskTokenAndKeepsEdits() throws Exception {
+        String unsaved = config("64343", true).replace("http://", "http\\://");
+        openWithUnsavedChanges(config("64342", true), unsaved);
+
+        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+
+        Assertions.assertFalse(serversOnDisk().containsKey(KEY));
+        Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL));
+        assertIdeEntryOnPort("64342");
+        Assertions.assertEquals(unsaved, document.getText(), "the user's half-edited text is left for them to fix");
+    }
 }

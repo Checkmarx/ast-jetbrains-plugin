@@ -744,15 +744,14 @@ public class CxDevAssistSettingsComponentIntTest extends LocalBasePlatformTest {
         m.setAccessible(true);
 
         try (MockedStatic<McpInstallService> installMock = mockStatic(McpInstallService.class)) {
-            McpHandoff handoff = mock(McpHandoff.class);
-            installMock.when(() -> McpInstallService.newConfiguredHandoff(anyString(), any(), anyLong()))
-                    .thenReturn(handoff);
-            installMock.when(() -> McpInstallService.runHandoffAsync(any(), any())).thenReturn(result);
+            installMock.when(() -> McpInstallService.configuredHandoffAsync(anyString(), any(), anyLong()))
+                    .thenReturn(result);
 
             Assertions.assertDoesNotThrow(() -> m.invoke(comp, "credential", AiAgent.currentMcpSession()));
 
-            installMock.verify(() -> McpInstallService.newConfiguredHandoff(eq("credential"), any(), anyLong()));
-            installMock.verify(() -> McpInstallService.runHandoffAsync(eq(handoff), any()));
+            // Built and run off the UI thread in one step
+            installMock.verify(() -> McpInstallService.configuredHandoffAsync(eq("credential"), any(), anyLong()));
+            installMock.verify(() -> McpInstallService.newConfiguredHandoff(anyString(), any(), anyLong()), never());
         }
     }
 

@@ -282,7 +282,7 @@ class AiAgentLoginResolverTest {
         }
         assertEquals("GITHUB_COPILOT", state.getAiAgent());
         assertEquals("TOKEN", state.getMcpAuthMode(), "the saved auth mode is kept");
-        assertTrue(state.isAiAgentChosenBeforeLogin(), "used on subsequent sign-ins too");
+        assertFalse(state.isAiAgentChosenBeforeLogin(), "consumed by this sign-in");
     }
 
     @Test
@@ -307,7 +307,7 @@ class AiAgentLoginResolverTest {
         }
         assertEquals("JETBRAINS_AI_ASSISTANT", state.getAiAgent(), "the saved choice is kept");
         assertEquals("TOKEN", state.getMcpAuthMode());
-        assertTrue(state.isAiAgentChosenBeforeLogin());
+        assertFalse(state.isAiAgentChosenBeforeLogin());
     }
 
     @Test
@@ -327,7 +327,7 @@ class AiAgentLoginResolverTest {
             assertTrue(resolution.getNoticeMessage().contains("GitHub Copilot is selected"), resolution.getNoticeMessage());
         }
         assertEquals("GITHUB_COPILOT", state.getAiAgent());
-        assertTrue(state.isAiAgentChosenBeforeLogin());
+        assertFalse(state.isAiAgentChosenBeforeLogin());
     }
 
     @Test
@@ -351,8 +351,8 @@ class AiAgentLoginResolverTest {
     }
 
     @Test
-    @DisplayName("A missing selected assistant is kept across sign-in attempts")
-    void chosenBeforeLogin_SecondLogin_StillKept() {
+    @DisplayName("A choice saved before sign-in is used by one sign-in; the next replaces a still-missing assistant")
+    void chosenBeforeLogin_SecondLogin_ReplacesMissingAssistant() {
         GlobalSettingsState state = chosenBeforeLogin(AiAgent.JETBRAINS_AI_ASSISTANT);
         try (MockedStatic<AiAgent> agentMock = mockStatic(AiAgent.class, CALLS_REAL_METHODS);
              MockedStatic<Utils> utilsMock = mockStatic(Utils.class, CALLS_REAL_METHODS)) {
@@ -361,8 +361,12 @@ class AiAgentLoginResolverTest {
                     .thenReturn(List.of(AiAgent.JETBRAINS_AI_ASSISTANT, AiAgent.GITHUB_COPILOT));
             utilsMock.when(Utils::getPluginDisplayName).thenReturn("Test Plugin");
             assertTrue(AiAgentLoginResolver.resolve(null, state).isMcpSetupSkipped());
-            assertTrue(AiAgentLoginResolver.resolve(null, state).isMcpSetupSkipped());
+
+            AiAgentResolution second = AiAgentLoginResolver.resolve(null, state);
+            assertEquals(AiAgent.GITHUB_COPILOT, second.getAgent());
+            assertFalse(second.isMcpSetupSkipped(), "MCP is set up for the installed assistant");
         }
-        assertEquals("JETBRAINS_AI_ASSISTANT", state.getAiAgent());
+        assertEquals("GITHUB_COPILOT", state.getAiAgent());
+        assertFalse(state.isAiAgentChosenBeforeLogin());
     }
 }

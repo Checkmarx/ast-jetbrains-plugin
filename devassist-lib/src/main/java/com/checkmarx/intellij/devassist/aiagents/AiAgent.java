@@ -187,6 +187,20 @@ public enum AiAgent {
                                                          @Nullable McpAuthMode modeToSave, long session,
                                                          @NotNull McpSettingsSnapshot snapshot,
                                                          @NotNull GlobalSettingsState state) {
+        return newSessionHandoff(credential, mode, modeToSave, session, snapshot, state, null);
+    }
+
+    /**
+     * Like {@link #newSessionHandoff(String, McpAuthMode, McpAuthMode, long, McpSettingsSnapshot, GlobalSettingsState)},
+     * for work prepared in the background after a user action: with a {@code ticket} from
+     * {@link #mcpRequestTicket()} taken at that action, it takes its place in the request order only
+     * if no newer request was issued since, so a later Install MCP, Apply or logout always wins.
+     */
+    public static @Nullable McpHandoff newSessionHandoff(@NotNull String credential, @NotNull McpAuthMode mode,
+                                                         @Nullable McpAuthMode modeToSave, long session,
+                                                         @NotNull McpSettingsSnapshot snapshot,
+                                                         @NotNull GlobalSettingsState state,
+                                                         @Nullable Map<AiAgent, Long> ticket) {
         synchronized (McpCoordination.LOCK) {
             if (session != McpSessions.current) {
                 Utils.getLogger(AiAgent.class).debug("Skipping MCP handoff from an ended login session");
@@ -196,12 +210,41 @@ public enum AiAgent {
                 Utils.getLogger(AiAgent.class).debug("Skipping MCP handoff: the MCP settings changed since it started");
                 return null;
             }
+            AiAgent agent = snapshot.getAgent();
+            long installId = ticket == null ? agent.newMcpRequest() : agent.newMcpRequestIfNoneSince(ticket.get(agent));
+            if (installId < 0) {
+                Utils.getLogger(AiAgent.class).debug("Skipping MCP handoff: a newer request for " + agent.agentName
+                        + " was made after it started");
+                return null;
+            }
             if (modeToSave != null) {
                 state.setMcpAuthMode(modeToSave.name());
             }
+            McpInstallRequest install = new McpInstallRequest(agent, agent.effectiveAuthMode(mode), credential, installId);
             McpPendingCleanup.Marker pending = McpPendingCleanup.markerFromSnapshot(state, snapshot);
-            return McpHandoff.withPendingCleanup(snapshot.getAgent().newInstallRequest(credential, mode), pending);
+            if (ticket == null || pending == null || pending.getAgent() == agent) {
+                return McpHandoff.withPendingCleanup(install, pending);
+            }
+            AiAgent previous = pending.getAgent();
+            long cleanupId = previous.newMcpRequestIfNoneSince(ticket.get(previous));
+            // A newer request for the previous agent owns its entry now; leave the marker for a later retry
+            return cleanupId < 0 ? McpHandoff.of(install, null)
+                    : McpHandoff.withReservedCleanup(install, previous, cleanupId, pending);
         }
+    }
+
+    /** Every agent's latest request id; take it when the user acts, for background work started by it. */
+    public static Map<AiAgent, Long> mcpRequestTicket() {
+        Map<AiAgent, Long> ticket = new EnumMap<>(AiAgent.class);
+        for (AiAgent agent : values()) {
+            ticket.put(agent, agent.mcpRequestSeq.get());
+        }
+        return ticket;
+    }
+
+    /** The next request id, or -1 if an id was issued after {@code latestSeen}. */
+    long newMcpRequestIfNoneSince(long latestSeen) {
+        return mcpRequestSeq.compareAndSet(latestSeen, latestSeen + 1) ? latestSeen + 1 : -1;
     }
 
     /** Login-session counter shared by all agents. Guarded by {@link McpCoordination#LOCK}. */
