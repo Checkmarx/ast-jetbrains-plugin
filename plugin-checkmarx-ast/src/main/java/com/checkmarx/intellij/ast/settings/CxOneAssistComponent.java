@@ -32,6 +32,7 @@ import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.icons.AllIcons;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
@@ -177,7 +178,9 @@ public class CxOneAssistComponent implements SettingsComponent, Disposable {
         ));
         severityThresholdCombo.addItemListener(e -> updateSeverityThresholdHint());
         mainPanel.add(severityThresholdCombo, "wrap, gapleft 15");
-        mainPanel.add(severityThresholdHint, "wrap, gapleft 15");
+        JBLabel severityThresholdIcon = new JBLabel(AllIcons.General.Information);
+        mainPanel.add(severityThresholdIcon, "split 2, gapleft 15");
+        mainPanel.add(severityThresholdHint, "wrap");
 
         // AI Agent Section
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.AI_AGENT_SECTION_TITLE))), "split 2, span, gaptop 10");
