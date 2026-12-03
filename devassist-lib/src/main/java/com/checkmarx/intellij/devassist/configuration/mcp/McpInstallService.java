@@ -362,19 +362,43 @@ public final class McpInstallService implements StartupActivity.DumbAware {
         return saved == null || saved.isBlank() ? null : McpAuthMode.fromSettingsValue(saved);
     }
 
-    /** What an unset mode resolves to, without saving it. Reads Copilot's config, so keep it off the UI thread. */
-    public static McpAuthMode detectUnsetAuthMode() {
-        return decideUnsetAuthMode().mode;
+    /**
+     * What an unset mode resolves to, without saving it, and whether that is final. Reads Copilot's
+     * config, so keep it off the UI thread.
+     */
+    public static UnsetModeDecision detectUnsetAuthMode() {
+        return decideUnsetAuthMode();
     }
 
-    /** The mode for an unset setting, and whether that decision is final (so it should be saved). */
-    private static final class UnsetModeDecision {
+    /**
+     * The mode for an unset setting, and whether that decision is final (so it should be saved). A
+     * provisional one, e.g. TOKEN while Copilot's config can't be read, is only a fallback to show
+     * and use now; it is never saved, so the mode is decided again once the config can be read.
+     */
+    public static final class UnsetModeDecision {
         final McpAuthMode mode;
         final boolean save;
 
         UnsetModeDecision(McpAuthMode mode, boolean save) {
             this.mode = mode;
             this.save = save;
+        }
+
+        public static UnsetModeDecision finalDecision(@NotNull McpAuthMode mode) {
+            return new UnsetModeDecision(mode, true);
+        }
+
+        public static UnsetModeDecision provisional(@NotNull McpAuthMode mode) {
+            return new UnsetModeDecision(mode, false);
+        }
+
+        public @NotNull McpAuthMode getMode() {
+            return mode;
+        }
+
+        /** Final: the mode may be saved. Otherwise it is a fallback that must not be saved. */
+        public boolean isFinal() {
+            return save;
         }
     }
 

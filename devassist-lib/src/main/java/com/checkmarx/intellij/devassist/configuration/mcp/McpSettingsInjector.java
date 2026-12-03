@@ -23,10 +23,13 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -41,7 +44,8 @@ public final class McpSettingsInjector {
     private static final String FALLBACK_BASE = "https://ast-master-components.dev.cxast.net";
     /** Predefined Checkmarx One OAuth client for MCP (as in VS Code). */
     static final String OAUTH_CLIENT_ID = "cx-mcp-client";
-    private static final Pattern TENANT_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
+    /** Plain realm-name characters, but not only dots: "." or ".." would be a relative URL path segment. */
+    private static final Pattern TENANT_PATTERN = Pattern.compile("(?!\\.+$)[A-Za-z0-9._-]+");
 
     private McpSettingsInjector() {
     }
@@ -330,6 +334,7 @@ public final class McpSettingsInjector {
         Map<String, Object> updated = servers(config.root, config.rootKey);
         Map<String, Object> installed = servers(config.diskRoot, config.rootKey);
         if (Objects.equals(updated.get(key), entry) && Objects.equals(installed.get(key), entry)) {
+            warnIfCredentialLeftInEditor(path, config);
             return false;
         }
 
@@ -340,9 +345,26 @@ public final class McpSettingsInjector {
             result.put(key, entry);
         }
         config.root.put(config.rootKey, result);
-        Files.createDirectories(path.getParent());
-        writeConfig(path, config);
+        // Warned before the write, so the warning comes ahead of IntelliJ's File Cache Conflict dialog
+        Runnable withdrawWarning = warnIfCredentialLeftInEditor(path, config);
+        try {
+            Files.createDirectories(path.getParent());
+            writeConfig(path, config);
+        } catch (IOException | RuntimeException e) {
+            withdrawWarning.run(); // nothing was removed from disk
+            throw e;
+        }
         return true;
+    }
+
+    /** For a removal from disk only: warns if the invalid unsaved text may still hold the credential. */
+    private static Runnable warnIfCredentialLeftInEditor(Path path, LoadedConfig config) {
+        if (config.editorTextWithCredential != null) {
+            return McpConfigIdeSync.warnCredentialLeftInEditor(path, config.editorTextWithCredential,
+                    config.removedCredentialValues);
+        }
+        return () -> {
+        };
     }
 
     @SuppressWarnings("unchecked")
@@ -357,13 +379,28 @@ public final class McpSettingsInjector {
         final Map<String, Object> root;
         final Map<String, Object> diskRoot;
         final @Nullable String unsavedText;
+        /**
+         * Set when this was read from disk because the unsaved text isn't valid JSON and may hold a
+         * credential: that text, so the warning can act only on the edits it is about.
+         */
+        final @Nullable String editorTextWithCredential;
+        /** The credential values of the entry removed from disk, to recognize them in the editor later. */
+        final Set<String> removedCredentialValues;
 
         LoadedConfig(String rootKey, Map<String, Object> root, Map<String, Object> diskRoot,
                      @Nullable String unsavedText) {
+            this(rootKey, root, diskRoot, unsavedText, null, Collections.emptySet());
+        }
+
+        LoadedConfig(String rootKey, Map<String, Object> root, Map<String, Object> diskRoot,
+                     @Nullable String unsavedText, @Nullable String editorTextWithCredential,
+                     Set<String> removedCredentialValues) {
             this.rootKey = rootKey;
             this.root = root;
             this.diskRoot = diskRoot;
             this.unsavedText = unsavedText;
+            this.editorTextWithCredential = editorTextWithCredential;
+            this.removedCredentialValues = removedCredentialValues;
         }
     }
 
@@ -376,19 +413,85 @@ public final class McpSettingsInjector {
 
     /**
      * Like {@link #readConfig}, but invalid unsaved editor text doesn't block a removal: the entry is
-     * removed from the file on disk and the unsaved changes are left to IntelliJ's conflict handling,
-     * so logout never leaves a token on disk because of a half-edited file.
+     * removed from the file on disk, so logout never leaves a token on disk because of a half-edited
+     * file. The entry can't be reliably removed from text that doesn't parse, so the user's edits are
+     * kept; if they may still hold a credential, the user is warned before a save could write it back.
      */
     private static LoadedConfig readConfigForRemoval(Path path, String rootKey) throws McpConfigUnreadableException {
         try {
             return readConfig(path, rootKey);
         } catch (McpConfigUnreadableException e) {
-            if (McpConfigIdeSync.unsavedText(path) == null) {
+            String unsaved = McpConfigIdeSync.unsavedText(path);
+            if (unsaved == null) {
                 throw e; // the file on disk itself is unreadable
             }
             LOG.warn(e.getMessage() + "; removing the Checkmarx entry from the file on disk instead");
-            return new LoadedConfig(rootKey, readDiskConfig(path, rootKey), readDiskConfig(path, rootKey), null);
+            Map<String, Object> disk = readDiskConfig(path, rootKey);
+            Set<String> removedValues = credentialValues(servers(disk, rootKey).get(getMCPServerKey()));
+            boolean credentialLeft = mayHoldCredentialValues(unsaved, removedValues);
+            return new LoadedConfig(rootKey, disk, readDiskConfig(path, rootKey), null,
+                    credentialLeft ? unsaved : null, removedValues);
         }
+    }
+
+    /**
+     * Whether text that doesn't parse may still hold a Checkmarx credential: any Authorization header,
+     * or the value of one in the entry on disk.
+     */
+    static boolean mayHoldCredential(String text, @Nullable Object diskEntry) {
+        return mayHoldCredentialValues(text, credentialValues(diskEntry));
+    }
+
+    /**
+     * Whether text that doesn't parse may still hold a credential: any Authorization header, or one of
+     * {@code credentialValues} even if its header was renamed.
+     */
+    static boolean mayHoldCredentialValues(String text, Collection<String> credentialValues) {
+        if (text.toLowerCase(Locale.ROOT).contains("authorization")) {
+            return true;
+        }
+        for (String value : credentialValues) {
+            if (text.contains(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The Authorization header values of an entry (also without a "Bearer " prefix), so the credential
+     * is still recognized after its header name is edited. Other headers, such as cx-origin, are not
+     * credentials. Held in memory only; never logged or shown.
+     */
+    @SuppressWarnings("unchecked")
+    static Set<String> credentialValues(@Nullable Object entry) {
+        Set<String> values = new LinkedHashSet<>();
+        if (!(entry instanceof Map)) {
+            return values;
+        }
+        Map<String, Object> server = (Map<String, Object>) entry;
+        Object requestInit = server.get("requestInit");
+        List<Object> headerMaps = Arrays.asList(server.get("headers"),
+                requestInit instanceof Map ? ((Map<String, Object>) requestInit).get("headers") : null);
+        for (Object headers : headerMaps) {
+            if (!(headers instanceof Map)) {
+                continue;
+            }
+            for (Map.Entry<String, Object> header : ((Map<String, Object>) headers).entrySet()) {
+                if (!"authorization".equalsIgnoreCase(header.getKey()) || !(header.getValue() instanceof String)) {
+                    continue;
+                }
+                String value = ((String) header.getValue()).trim();
+                if (!value.isEmpty()) {
+                    values.add(value);
+                }
+                int space = value.indexOf(' ');
+                if (space > 0 && !value.substring(space + 1).isBlank()) {
+                    values.add(value.substring(space + 1).trim()); // "Bearer <token>": the token alone
+                }
+            }
+        }
+        return values;
     }
 
     private static Map<String, Object> readDiskConfig(Path path, String rootKey) throws McpConfigUnreadableException {
@@ -445,16 +548,30 @@ public final class McpSettingsInjector {
         McpConfigIdeSync.afterWrite(path, config.unsavedText);
     }
 
-    private static void writeAtomically(Path path, String content) throws IOException {
+    /** Owner read/write only, for any file that may hold a token. */
+    static final Set<PosixFilePermission> OWNER_ONLY = EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+
+    static void writeAtomically(Path path, String content) throws IOException {
+        // Any Authorization header (Checkmarx or another server's) makes the file owner-only
+        boolean holdsCredential = content.toLowerCase(Locale.ROOT).contains("authorization");
         Path temp = path.resolveSibling("." + path.getFileName() + "." + UUID.randomUUID() + ".tmp");
         try {
+            // Owner-only from creation, so no byte of a token is ever readable by other users
+            createOwnerOnly(temp);
             Files.writeString(temp, content);
-            copyPosixPermissions(path, temp);
+            copyPosixPermissions(path, temp, holdsCredential);
             try {
                 Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException | AccessDeniedException e) {
                 // No atomic replace here, or (on Windows) another process holds the file open: write in place.
                 LOG.debug("Atomic replace of " + path + " not possible (" + e.getClass().getSimpleName() + "); writing in place");
+                try {
+                    createOwnerOnly(path); // a new config gets owner-only permissions on this path too
+                } catch (FileAlreadyExistsException existing) {
+                    if (holdsCredential) {
+                        restrictToOwner(path); // before the credential is written into it
+                    }
+                }
                 Files.writeString(path, content);
             }
         } finally {
@@ -462,16 +579,52 @@ public final class McpSettingsInjector {
         }
     }
 
-    /** Keeps the config's POSIX permissions (it may hold a token) on the file replacing it. */
-    private static void copyPosixPermissions(Path from, Path to) throws IOException {
-        if (!from.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+    /** Creates an empty file readable only by its owner on POSIX; elsewhere a plain new file. */
+    private static void createOwnerOnly(Path file) throws IOException {
+        if (isPosix(file)) {
+            Files.createFile(file, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
+        } else {
+            Files.createFile(file);
+        }
+    }
+
+    /**
+     * Keeps an existing config's POSIX permissions on the file replacing it, without the group and
+     * other bits when the new content holds a credential; a new config keeps the owner-only
+     * permissions it was created with.
+     */
+    private static void copyPosixPermissions(Path from, Path to, boolean ownerOnly) throws IOException {
+        if (!isPosix(from)) {
             return;
         }
         try {
-            Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from));
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(from);
+            Files.setPosixFilePermissions(to, ownerOnly ? ownerBitsOf(permissions) : permissions);
         } catch (NoSuchFileException e) {
-            // A new config: the default permissions apply.
+            // A new config: stays owner-only.
         }
+    }
+
+    /** Drops the group and other permissions of an existing file on POSIX; elsewhere does nothing. */
+    private static void restrictToOwner(Path file) throws IOException {
+        if (isPosix(file)) {
+            Files.setPosixFilePermissions(file, ownerBitsOf(Files.getPosixFilePermissions(file)));
+        }
+    }
+
+    private static Set<PosixFilePermission> ownerBitsOf(Set<PosixFilePermission> permissions) {
+        Set<PosixFilePermission> owner = EnumSet.noneOf(PosixFilePermission.class);
+        for (PosixFilePermission permission : permissions) {
+            if (permission == PosixFilePermission.OWNER_READ || permission == PosixFilePermission.OWNER_WRITE
+                    || permission == PosixFilePermission.OWNER_EXECUTE) {
+                owner.add(permission);
+            }
+        }
+        return owner;
+    }
+
+    private static boolean isPosix(Path path) {
+        return path.getFileSystem().supportedFileAttributeViews().contains("posix");
     }
 
     private static Map<String, Object> emptyRoot(String rootKey) {
@@ -583,6 +736,7 @@ public final class McpSettingsInjector {
         if (installedOAuth) {
             LOG.info("Kept the Checkmarx OAuth MCP entry for Copilot on logout (it holds no credential)");
         }
+        warnIfCredentialLeftInEditor(path, config);
         return false;
     }
 

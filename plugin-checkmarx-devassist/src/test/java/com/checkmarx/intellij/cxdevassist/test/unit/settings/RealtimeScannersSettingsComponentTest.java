@@ -1058,6 +1058,111 @@ class RealtimeScannersSettingsComponentTest {
         assertEquals("podman", getField(component, "lastNotificationEngine"));
     }
 
+    // ===== Review follow-ups: Edit MCP Settings never drops pending changes; a provisional mode is never saved =====
+
+    @Test
+    void openMcpJson_InSettings_KeepsTheDialogOpenAndOpensTheFileOnceItCloses() throws Exception {
+        setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"JetBrains AI Assistant"}));
+        setField(component, "mainPanel", new JPanel());
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("JETBRAINS_AI_ASSISTANT");
+        ((JBCheckBox) getField(component, "ascaCheckbox")).setSelected(true); // not applied yet
+
+        ProjectManager pm = mock(ProjectManager.class);
+        Project project = mock(Project.class);
+        when(pm.getOpenProjects()).thenReturn(new Project[]{project});
+        LocalFileSystem lfs = mock(LocalFileSystem.class);
+        VirtualFile vf = mock(VirtualFile.class);
+        when(vf.exists()).thenReturn(true);
+        when(vf.isValid()).thenReturn(true);
+        when(lfs.refreshAndFindFileByNioFile(any())).thenReturn(vf);
+        FileEditorManager fem = mock(FileEditorManager.class);
+        com.intellij.openapi.Disposable closed = com.intellij.openapi.util.Disposer.newDisposable();
+        com.intellij.openapi.ui.DialogWrapper settings = mock(com.intellij.openapi.ui.DialogWrapper.class);
+        when(settings.getDisposable()).thenReturn(closed);
+        Application app = mock(Application.class);
+        doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(app).invokeLater(any(Runnable.class));
+
+        try (MockedStatic<ProjectManager> pmMock = mockStatic(ProjectManager.class);
+             MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class);
+             MockedStatic<LocalFileSystem> lfsMock = mockStatic(LocalFileSystem.class);
+             MockedStatic<FileEditorManager> femMock = mockStatic(FileEditorManager.class);
+             MockedStatic<com.intellij.openapi.ui.DialogWrapper> dialogMock =
+                     mockStatic(com.intellij.openapi.ui.DialogWrapper.class);
+             MockedStatic<ApplicationManager> appMock = mockStatic(ApplicationManager.class)) {
+            pmMock.when(ProjectManager::getInstance).thenReturn(pm);
+            mcpMock.when(McpSettingsInjector::getAiAssistantMcpJsonPath).thenReturn(java.nio.file.Paths.get("ai-mcp.json"));
+            lfsMock.when(LocalFileSystem::getInstance).thenReturn(lfs);
+            femMock.when(() -> FileEditorManager.getInstance(project)).thenReturn(fem);
+            dialogMock.when(() -> com.intellij.openapi.ui.DialogWrapper.findInstance(any())).thenReturn(settings);
+            appMock.when(ApplicationManager::getApplication).thenReturn(app);
+
+            invokePrivate(component, "openMcpJson", new Class[]{});
+
+            verify(fem, never()).openFile(any(VirtualFile.class), anyBoolean());
+            assertTrue(component.isModified(), "the unapplied change is still there for Apply or OK");
+            com.intellij.openapi.util.Disposer.dispose(closed); // the user closes Settings
+        }
+        verify(fem).openFile(vf, true);
+        verify(mockState, never()).setAscaRealtime(anyBoolean());
+    }
+
+    @Test
+    void provisionalAuthMode_ApplyKeepsAModeSavedInTheBackgroundMeanwhile() throws Exception {
+        when(mockState.isAuthenticated()).thenReturn(false);
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn(null);
+        setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"GitHub Copilot"}));
+        setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
+        setField(component, "mainPanel", new JPanel());
+        Application app = mock(Application.class);
+        MessageBus bus = mock(MessageBus.class);
+        when(app.getMessageBus()).thenReturn(bus);
+        when(bus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+
+        try (MockedStatic<ApplicationManager> appMock = mockStatic(ApplicationManager.class)) {
+            appMock.when(ApplicationManager::getApplication).thenReturn(app);
+            invokePrivate(component, "applyDetectedAuthMode",
+                    new Class[]{long.class, McpInstallService.UnsetModeDecision.class},
+                    0L, McpInstallService.UnsetModeDecision.provisional(
+                            com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode.TOKEN));
+            setField(component, "authModeUnsetWhenOpened", true); // as reset() records it
+            when(mockState.getMcpAuthMode()).thenReturn("OAUTH"); // a background install saved OAuth since
+            component.apply();
+        }
+        verify(mockState, never()).setMcpAuthMode(any());
+    }
+
+    @Test
+    void provisionalAuthMode_IsShownButNeverSavedByApply() throws Exception {
+        when(mockState.isAuthenticated()).thenReturn(false);
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getMcpAuthMode()).thenReturn(null); // an upgrade whose Copilot config can't be read
+        setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"GitHub Copilot"}));
+        setField(component, "mcpAuthModeCombo", mockAuthModeCombo(1));
+        setField(component, "mainPanel", new JPanel());
+        Application app = mock(Application.class);
+        MessageBus bus = mock(MessageBus.class);
+        when(app.getMessageBus()).thenReturn(bus);
+        when(bus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+
+        try (MockedStatic<ApplicationManager> appMock = mockStatic(ApplicationManager.class)) {
+            appMock.when(ApplicationManager::getApplication).thenReturn(app);
+            invokePrivate(component, "applyDetectedAuthMode",
+                    new Class[]{long.class, McpInstallService.UnsetModeDecision.class},
+                    0L, McpInstallService.UnsetModeDecision.provisional(
+                            com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode.TOKEN));
+
+            assertNull(getField(component, "savedAuthMode"), "the fallback is not treated as saved");
+            assertFalse(component.isModified(), "showing the fallback is not a change");
+            component.apply();
+        }
+        verify(mockState, never()).setMcpAuthMode(any());
+    }
+
     /** A status message as the page shows it, wrapped like its help text. */
     private static String shown(String message) throws Exception {
         Method wrap = RealtimeScannersSettingsComponent.class.getDeclaredMethod("wrapHelpText", String.class);

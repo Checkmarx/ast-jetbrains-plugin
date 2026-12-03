@@ -16,12 +16,15 @@ import org.mockito.MockedStatic;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
@@ -222,5 +225,103 @@ class McpConfigFileTest {
         write(copilotConfig, "  \n");
         assertTrue(McpSettingsInjector.mergeCopilotServerEntry(copilotConfig, McpSettingsInjector.copilotOAuthEntry(OAUTH_URL)));
         assertEquals(1, servers(copilotConfig, "servers").size());
+    }
+
+    // ===== Token-bearing configs are never readable by other users =====
+
+    private boolean posix() {
+        return tempDir.getFileSystem().supportedFileAttributeViews().contains("posix");
+    }
+
+    private void assertNoTempFilesLeft(Path config) throws Exception {
+        try (Stream<Path> files = Files.list(config.getParent())) {
+            assertEquals(List.of(config.getFileName().toString()),
+                    files.map(f -> f.getFileName().toString()).collect(java.util.stream.Collectors.toList()), "no temp file left behind");
+        }
+    }
+
+    @Test
+    @DisplayName("A new token config is created owner-only (0600) on POSIX")
+    void newTokenConfig_IsOwnerOnly() throws Exception {
+        assumeTrue(posix(), "POSIX permissions only");
+        Files.createDirectories(copilotConfig.getParent());
+
+        assertTrue(McpSettingsInjector.mergeCopilotServerEntry(copilotConfig,
+                McpSettingsInjector.copilotTokenEntry(TOKEN_URL, "secret-token")));
+
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(copilotConfig));
+        assertNoTempFilesLeft(copilotConfig);
+    }
+
+    @Test
+    @DisplayName("Rewriting an existing config without a credential keeps its POSIX permissions")
+    void existingConfig_WithoutCredential_KeepsItsPermissions() throws Exception {
+        assumeTrue(posix(), "POSIX permissions only");
+        write(copilotConfig, "{\"servers\":{}}");
+        Files.setPosixFilePermissions(copilotConfig, PosixFilePermissions.fromString("rw-r-----"));
+
+        assertTrue(McpSettingsInjector.mergeCopilotServerEntry(copilotConfig, McpSettingsInjector.copilotOAuthEntry(OAUTH_URL)));
+
+        assertEquals(PosixFilePermissions.fromString("rw-r-----"), Files.getPosixFilePermissions(copilotConfig));
+    }
+
+    @Test
+    @DisplayName("Adding a token to an existing group- and world-readable config makes it owner-only")
+    void existingReadableConfig_GainingAToken_BecomesOwnerOnly() throws Exception {
+        assumeTrue(posix(), "POSIX permissions only");
+        write(copilotConfig, "{\"servers\":{}}");
+        assertTrue(McpSettingsInjector.mergeCopilotServerEntry(copilotConfig, McpSettingsInjector.copilotOAuthEntry(OAUTH_URL)));
+        Files.setPosixFilePermissions(copilotConfig, PosixFilePermissions.fromString("rw-r--r--"));
+
+        // OAuth to Token Based: the credential must never land in a file others can read
+        assertTrue(McpSettingsInjector.mergeCopilotServerEntry(copilotConfig,
+                McpSettingsInjector.copilotTokenEntry(TOKEN_URL, "secret-token")));
+
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(copilotConfig));
+        assertNoTempFilesLeft(copilotConfig);
+    }
+
+    @Test
+    @DisplayName("Atomic write creates and replaces the config and leaves no temp file, on any OS")
+    void atomicWrite_CreatesAndReplaces() throws Exception {
+        Files.createDirectories(copilotConfig.getParent());
+
+        McpSettingsInjector.writeAtomically(copilotConfig, "first");
+        assertEquals("first", Files.readString(copilotConfig));
+        McpSettingsInjector.writeAtomically(copilotConfig, "second");
+        assertEquals("second", Files.readString(copilotConfig));
+
+        assertNoTempFilesLeft(copilotConfig);
+        if (posix()) {
+            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(copilotConfig));
+        }
+    }
+
+    // ===== Unsaved text that doesn't parse: does it still hold a credential? =====
+
+    @Test
+    @DisplayName("Invalid unsaved text holds a credential if it has an Authorization header or the removed token")
+    void mayHoldCredential() {
+        Map<String, Object> tokenEntry = McpSettingsInjector.copilotTokenEntry(TOKEN_URL, "secret-token");
+
+        assertTrue(McpSettingsInjector.mayHoldCredential("{\"servers\": {\"x\": {\"AUTHORIZATION\": \"a\"", null));
+        assertTrue(McpSettingsInjector.mayHoldCredential("{ broken \"secret-token\"", tokenEntry));
+        assertFalse(McpSettingsInjector.mayHoldCredential("{ broken \"other\"", tokenEntry));
+        assertFalse(McpSettingsInjector.mayHoldCredential("{ broken", McpSettingsInjector.copilotOAuthEntry(OAUTH_URL)));
+        assertFalse(McpSettingsInjector.mayHoldCredential("{ broken", null));
+    }
+
+    @Test
+    @DisplayName("Credential values: only Authorization headers, recognized even after the header is renamed")
+    void credentialValues_OnlyAuthorization_RecognizedAfterRename() {
+        Map<String, Object> tokenEntry = McpSettingsInjector.copilotTokenEntry(TOKEN_URL, "Bearer synthetic-token-123");
+        java.util.Set<String> values = McpSettingsInjector.credentialValues(tokenEntry);
+
+        assertEquals(java.util.Set.of("Bearer synthetic-token-123", "synthetic-token-123"), values,
+                "cx-origin and other headers are not credentials");
+        assertTrue(McpSettingsInjector.mayHoldCredentialValues("{ \"X-Renamed\": \"Bearer synthetic-token-123\"", values));
+        assertTrue(McpSettingsInjector.mayHoldCredentialValues("{ \"X-Renamed\": \"synthetic-token-123\"", values));
+        assertFalse(McpSettingsInjector.mayHoldCredentialValues("{ \"cx-origin\": \"JetBrains\"", values),
+                "a cx-origin value alone is not a credential");
     }
 }

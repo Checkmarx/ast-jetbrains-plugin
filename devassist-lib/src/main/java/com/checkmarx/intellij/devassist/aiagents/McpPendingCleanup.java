@@ -48,17 +48,16 @@ public final class McpPendingCleanup {
     }
 
     /**
-     * Saves a signed-out switch for the next sign-in to hand off; switching back to the agent awaiting
-     * cleanup clears the marker instead and returns null.
+     * Saves a signed-out switch for the next sign-in to hand off, writing no config file. The marker
+     * always moves to {@code previous}, also when switching back to the agent awaiting cleanup: the
+     * agent being left may already have an entry (its install succeeded but the cleanup didn't), so it
+     * is removed only after the next sign-in installs {@code newAgent}'s entry. Removing an entry that
+     * isn't there changes nothing.
      */
-    public static @Nullable Marker saveSignedOutSwitch(@NotNull GlobalSettingsState state, @NotNull AiAgent newAgent,
-                                                       @NotNull AiAgent previous) {
+    public static @NotNull Marker saveSignedOutSwitch(@NotNull GlobalSettingsState state, @NotNull AiAgent newAgent,
+                                                      @NotNull AiAgent previous) {
         synchronized (McpCoordination.LOCK) {
             state.setAiAgent(newAgent.name());
-            if (AiAgent.tryResolveConfigured(state.getMcpPendingCleanupAgent()).orElse(null) == newAgent) {
-                clear(state);
-                return null;
-            }
             return mark(state, previous);
         }
     }

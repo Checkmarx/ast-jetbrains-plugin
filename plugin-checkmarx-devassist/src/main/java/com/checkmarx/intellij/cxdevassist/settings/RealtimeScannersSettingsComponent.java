@@ -40,7 +40,9 @@ import com.intellij.openapi.options.ex.Settings;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.ui.ComboBox;
+import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.JBColor;
@@ -109,6 +111,16 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
      * until then). Never read from Copilot's config on the UI thread.
      */
     private McpAuthMode savedAuthMode;
+    /**
+     * A fallback detection shown in the dropdown (e.g. Token Based while Copilot's config can't be
+     * read), never saved: the mode stays undecided, so Apply doesn't persist the guess.
+     */
+    private McpAuthMode provisionalAuthMode;
+    /**
+     * No mode was saved when the page was last reset, so whatever it shows is a placeholder or a
+     * detection, never a decision; a mode saved meanwhile (e.g. by a background install) is kept.
+     */
+    private boolean authModeUnsetWhenOpened;
     /** Increases on every reset, so a detection started by an earlier reset is ignored. */
     private long authModeGeneration;
     /** Whether the user picked an auth mode since the last reset; a late detection then leaves it alone. */
@@ -118,6 +130,8 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
      * nothing installs the placeholder shown meanwhile (OAuth) over an upgrader's Token Based entry.
      */
     private boolean authModeDetectionPending;
+    /** The config file to open once the Settings dialog closes; set while that is pending. */
+    private VirtualFile fileToOpenAfterSettings;
     /** Set while the auth-mode dropdown is changed programmatically. */
     private boolean updatingAuthModeCombo;
     private AiAgent pendingInstallAgent;
@@ -528,7 +542,8 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     }
 
     /**
-     * Opens the selected agent's MCP settings page, or its config file; pending changes are not applied.
+     * Opens the selected agent's MCP settings page in this dialog, or its config file once Settings
+     * closes. Pending changes are never applied or discarded here; saving stays with Apply or OK.
      */
     private void openMcpJson() {
         AiAgent selectedAgent = selectedAgent();
@@ -571,7 +586,9 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     }
 
     /**
-     * Opens the agent's MCP config file, closing the Settings dialog without applying it.
+     * Opens the agent's MCP config file. Inside the Settings dialog it opens once the dialog closes
+     * (OK, Apply then close, or Cancel): closing the dialog here would drop unapplied changes on
+     * every Settings page, not just this one.
      */
     private void openMcpConfigFile(AiAgent agent, McpAgentTarget target) {
         java.nio.file.Path path;
@@ -596,15 +613,39 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
             return;
         }
 
-        Project[] open = ProjectManager.getInstance().getOpenProjects();
-        Project project = (open.length > 0) ? open[0] : ProjectManager.getInstance().getDefaultProject();
-        if (project == null) {
-            LOGGER.warn("[CxOneAssist] No project available to open mcp.json");
+        DialogWrapper settings = settingsDialog();
+        if (settings == null) {
+            openInEditor(vf); // not inside a dialog, so nothing can be lost
             return;
         }
-        Window w = SwingUtilities.getWindowAncestor(mainPanel);
-        if (w != null) {
-            w.dispose();
+        if (fileToOpenAfterSettings == null) {
+            Disposer.register(settings.getDisposable(),
+                    () -> ApplicationManager.getApplication().invokeLater(this::openFileAfterSettings));
+        }
+        fileToOpenAfterSettings = vf; // the latest selection's file, if clicked again
+        showMcpStatus(Bundle.message(Resource.MCP_CONFIG_OPENS_AFTER_SETTINGS, path), JBColor.GREEN);
+    }
+
+    /** The Settings dialog holding this page, or null. */
+    @Nullable
+    DialogWrapper settingsDialog() {
+        return DialogWrapper.findInstance(mainPanel);
+    }
+
+    private void openFileAfterSettings() {
+        VirtualFile vf = fileToOpenAfterSettings;
+        fileToOpenAfterSettings = null;
+        if (vf != null && vf.isValid()) {
+            openInEditor(vf);
+        }
+    }
+
+    private void openInEditor(VirtualFile vf) {
+        Project[] open = ProjectManager.getInstance().getOpenProjects();
+        Project project = (open.length > 0) ? open[0] : ProjectManager.getInstance().getDefaultProject();
+        if (project == null || project.isDisposed()) {
+            LOGGER.warn("[CxOneAssist] No project available to open mcp.json");
+            return;
         }
         FileEditorManager.getInstance(project).openFile(vf, true);
     }
@@ -743,13 +784,22 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         return newAgent == AiAgent.JETBRAINS_AI_ASSISTANT ? showRestartIdePopup() : 1;
     }
 
+    /** The saved mode, else the provisional one shown, so showing a fallback doesn't mark the page modified. */
     private McpAuthMode savedAuthMode() {
-        return savedAuthMode != null ? savedAuthMode : McpAuthMode.fromSettingsValue(state.getMcpAuthMode());
+        if (savedAuthMode != null) {
+            return savedAuthMode;
+        }
+        return provisionalAuthMode != null ? provisionalAuthMode : McpAuthMode.fromSettingsValue(state.getMcpAuthMode());
     }
 
-    /** No mode is saved, detection hasn't produced one, and the user hasn't picked one. */
+    /**
+     * The page has no mode to save: none was saved when it opened, detection gave no final one, and
+     * the user hasn't picked one. Apply then leaves the saved mode as it is, including one a
+     * background install saved since, so a fallback shown here never overwrites it.
+     */
     private boolean isAuthModeUndecided() {
-        return savedAuthMode == null && !authModeChangedByUser && StringUtil.isEmpty(state.getMcpAuthMode());
+        return savedAuthMode == null && !authModeChangedByUser
+                && (authModeUnsetWhenOpened || StringUtil.isEmpty(state.getMcpAuthMode()));
     }
 
     /** The saved mode, or null if none is saved yet; reads no file. */
@@ -758,7 +808,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     }
 
     /** Seam over {@link McpInstallService#detectUnsetAuthMode}, which reads Copilot's config. */
-    McpAuthMode detectUnsetAuthMode() {
+    McpInstallService.UnsetModeDecision detectUnsetAuthMode() {
         return McpInstallService.detectUnsetAuthMode();
     }
 
@@ -769,30 +819,39 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     private void detectUnsetAuthModeInBackground(long generation) {
         try {
             CompletableFuture.supplyAsync(this::detectUnsetAuthMode, backgroundExecutor())
-                    .handle((mode, error) -> {
+                    .handle((decision, error) -> {
                         if (error != null) {
                             LOGGER.warn("[CxOneAssist] Could not detect the MCP authentication mode", error);
                         }
-                        return mode;
+                        return decision;
                     })
-                    .thenAccept(mode -> SwingUtilities.invokeLater(() -> applyDetectedAuthMode(generation, mode)));
+                    .thenAccept(decision -> SwingUtilities.invokeLater(() -> applyDetectedAuthMode(generation, decision)));
         } catch (RuntimeException e) {
             LOGGER.warn("[CxOneAssist] Could not detect the MCP authentication mode", e);
             applyDetectedAuthMode(generation, null);
         }
     }
 
-    /** Ends detection; a null mode (failed) stays undecided, so Apply leaves it to the background setup. */
-    void applyDetectedAuthMode(long generation, @Nullable McpAuthMode detected) {
+    /**
+     * Ends detection. A final result becomes the mode the next Apply saves; a provisional one (e.g.
+     * Copilot's config couldn't be read) is only shown, and like a failed detection (null) leaves the
+     * mode undecided, so Apply doesn't persist it and the background setup decides it later.
+     */
+    void applyDetectedAuthMode(long generation, @Nullable McpInstallService.UnsetModeDecision detected) {
         if (generation != authModeGeneration) {
             return; // a later reset started its own detection
         }
         authModeDetectionPending = false;
         // Install MCP or Apply may already have set the mode
         if (detected != null && savedAuthMode == null) {
-            savedAuthMode = detected;
+            McpAuthMode mode = detected.getMode();
+            if (detected.isFinal()) {
+                savedAuthMode = mode;
+            } else {
+                provisionalAuthMode = mode;
+            }
             if (!authModeChangedByUser) {
-                userAuthMode = detected;
+                userAuthMode = mode;
                 syncAuthModeWithAgent();
             }
         }
@@ -815,7 +874,9 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         // Set before the agent dropdown, whose listener derives the displayed mode from it
         long generation = ++authModeGeneration;
         authModeChangedByUser = false;
+        provisionalAuthMode = null;
         savedAuthMode = resolveSavedAuthMode();
+        authModeUnsetWhenOpened = savedAuthMode == null;
         authModeDetectionPending = savedAuthMode == null;
         userAuthMode = savedAuthMode();
         aiAgentCombo.setSelectedItem(aiAgentToLabel(state.getAiAgent()));

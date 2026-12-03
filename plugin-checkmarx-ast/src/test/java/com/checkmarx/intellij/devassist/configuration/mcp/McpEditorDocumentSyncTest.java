@@ -8,11 +8,16 @@ import com.checkmarx.intellij.devassist.aiagents.McpInstallRequest;
 import com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.intellij.notification.Notification;
+import com.intellij.notification.NotificationType;
+import com.intellij.notification.Notifications;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.fileEditor.impl.FileCacheConflictForTests;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -31,6 +36,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.Map;
 
 /**
@@ -289,5 +296,221 @@ public class McpEditorDocumentSyncTest extends LocalBasePlatformTest {
         Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL));
         assertIdeEntryOnPort("64342");
         Assertions.assertEquals(unsaved, document.getText(), "the user's half-edited text is left for them to fix");
+    }
+
+    /**
+     * What the user sees, in order: Checkmarx warnings ("warning") and the answers given to
+     * IntelliJ's File Cache Conflict dialog, which this test answers with {@code conflictAnswer}.
+     */
+    private List<String> seen;
+    private List<Notification> warnings;
+
+    private void watchWarningsAndAnswerConflicts(boolean loadFileSystemChanges) {
+        seen = new CopyOnWriteArrayList<>();
+        warnings = new CopyOnWriteArrayList<>();
+        ApplicationManager.getApplication().getMessageBus().connect(getTestRootDisposable())
+                .subscribe(Notifications.TOPIC, new Notifications() {
+                    @Override
+                    public void notify(Notification notification) {
+                        warnings.add(notification);
+                        seen.add("warning");
+                    }
+                });
+        FileCacheConflictForTests.answer(getTestRootDisposable(), loadFileSystemChanges, seen);
+    }
+
+    /** Logout, then the IDE notices the changed file and runs the UI thread's queued work. */
+    private void logoutAndLetTheIdeCatchUp() {
+        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(copilot).refresh(false, false);
+        EdtTestUtil.runInEdtAndWait(PlatformTestUtil::dispatchAllInvocationEventsInIdeEventQueue);
+    }
+
+    private void assertOneCredentialWarning() {
+        Assertions.assertEquals(1, warnings.size(), "one visible warning");
+        Notification warning = warnings.get(0);
+        Assertions.assertEquals(NotificationType.WARNING, warning.getType());
+        Assertions.assertTrue(warning.getContent().contains("Keep Memory Changes"), warning.getContent());
+        Assertions.assertFalse(warning.getContent().contains(CREDENTIAL), "the warning never shows the credential");
+        Assertions.assertEquals(1, warning.getActions().size(), "offers to discard the unsaved changes");
+    }
+
+    private static String invalidUnsaved(boolean withToken) {
+        return config("64343", withToken).replace("http://", "http\\://");
+    }
+
+    @Test
+    @DisplayName("Invalid unsaved text holding the token: warned before Keep Memory Changes, which then saves it back")
+    public void logout_InvalidUnsavedTextWithToken_WarnsBeforeKeepMemoryChanges() throws Exception {
+        String unsaved = invalidUnsaved(true);
+        openWithUnsavedChanges(config("64342", true), unsaved);
+        watchWarningsAndAnswerConflicts(false);
+
+        logoutAndLetTheIdeCatchUp();
+
+        assertOneCredentialWarning();
+        // IntelliJ asks again on each refresh while the memory copy is kept; the warning comes first
+        Assertions.assertEquals("warning", seen.get(0), "the warning comes before the choice");
+        Assertions.assertTrue(seen.size() > 1, "IntelliJ asked about the conflict");
+        Assertions.assertTrue(seen.subList(1, seen.size()).stream().allMatch("Keep Memory Changes"::equals), seen.toString());
+        Assertions.assertEquals(unsaved, document.getText(), "the user's edits are kept");
+        // A later save writes the kept text back as it is, the token included: what the warning said
+        saveAllLikeTheIde();
+        Assertions.assertEquals(unsaved, Files.readString(copilot).replace("\r\n", "\n"));
+    }
+
+    @Test
+    @DisplayName("Invalid unsaved text holding the token: Load File System Changes keeps it off disk after a later save")
+    public void logout_InvalidUnsavedTextWithToken_LoadFileSystemChangesKeepsItOffDisk() throws Exception {
+        openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
+        watchWarningsAndAnswerConflicts(true);
+
+        logoutAndLetTheIdeCatchUp();
+        saveAllLikeTheIde();
+
+        assertOneCredentialWarning();
+        Assertions.assertEquals(List.of("warning", "Load File System Changes"), seen);
+        assertDocumentMatchesDisk();
+        Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL), "a later save can't bring it back");
+        Assertions.assertFalse(serversOnDisk().containsKey(KEY));
+        assertIdeEntryOnPort("64342");
+    }
+
+    @Test
+    @DisplayName("Invalid unsaved text holding the token: the warning's Discard keeps it off disk after a later save")
+    public void logout_InvalidUnsavedTextWithToken_DiscardFromTheWarningKeepsItOffDisk() throws Exception {
+        openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
+        watchWarningsAndAnswerConflicts(false);
+
+        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        assertOneCredentialWarning();
+        clickDiscard(0);
+
+        Assertions.assertFalse(document.getText().contains(CREDENTIAL), "the token is gone from the editor");
+        Assertions.assertTrue(warnings.get(0).isExpired(), "the warning is dismissed once the cleanup happened");
+        Assertions.assertEquals(1, warnings.size(), "no further warning");
+        saveAllLikeTheIde();
+
+        Assertions.assertEquals(List.of("warning"), seen, "nothing left to conflict with");
+        assertDocumentMatchesDisk();
+        Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL), "a later save can't bring it back");
+        assertIdeEntryOnPort("64342");
+    }
+
+    /** Runs warning {@code index}'s Discard Unsaved Changes action, as a click does. */
+    private void clickDiscard(int index) {
+        Notification warning = warnings.get(index);
+        EdtTestUtil.runInEdtAndWait(() -> Notification.fire(warning, warning.getActions().get(0), null));
+    }
+
+    private void editAfterTheWarning(String newer) {
+        EdtTestUtil.runInEdtAndWait(() ->
+                WriteCommandAction.runWriteCommandAction(getProject(), () -> document.setText(newer)));
+    }
+
+    @Test
+    @DisplayName("Discard after newer edits that still hold the token: keeps the edits and a warning that nothing was discarded")
+    public void logout_DiscardAfterNewerEditsWithToken_KeepsEditsAndAWarning() throws Exception {
+        openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
+        watchWarningsAndAnswerConflicts(false);
+
+        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        assertOneCredentialWarning();
+        String newer = config("64344", true).replace("http://", "http\\://"); // still invalid, still the token
+        editAfterTheWarning(newer);
+        clickDiscard(0); // the old warning, clicked later
+
+        Assertions.assertEquals(newer, document.getText(), "the newer edits are kept");
+        Assertions.assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(document));
+        Assertions.assertEquals(2, warnings.size(), "a warning about the current edits replaces the old one");
+        Notification current = warnings.get(1);
+        Assertions.assertFalse(current.isExpired(), "a warning stays visible");
+        Assertions.assertEquals(NotificationType.WARNING, current.getType());
+        Assertions.assertTrue(current.getContent().contains("Nothing was discarded"), current.getContent());
+        Assertions.assertTrue(current.getContent().contains("Remove the Checkmarx entry before saving"), current.getContent());
+        Assertions.assertFalse(current.getContent().contains(CREDENTIAL), "the warning never shows the credential");
+        Assertions.assertEquals(1, current.getActions().size(), "Discard is offered for the current edits");
+
+        clickDiscard(1); // Discard on the new warning now acts on what the editor holds
+        Assertions.assertFalse(document.getText().contains(CREDENTIAL));
+        Assertions.assertTrue(current.isExpired());
+        Assertions.assertEquals(2, warnings.size());
+    }
+
+    @Test
+    @DisplayName("Discard after the header name was edited but the credential kept: keeps the edits and a warning")
+    public void logout_DiscardAfterRenamingTheHeaderKeepingTheCredential_KeepsEditsAndAWarning() throws Exception {
+        openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
+        watchWarningsAndAnswerConflicts(false);
+
+        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        assertOneCredentialWarning();
+        // The header is renamed after the warning: no "Authorization" anywhere, but the credential is still there
+        String newer = invalidUnsaved(true).replace("\"Authorization\"", "\"X-Renamed-Header\"");
+        Assertions.assertFalse(newer.toLowerCase().contains("authorization"));
+        Assertions.assertTrue(newer.contains(CREDENTIAL));
+        editAfterTheWarning(newer);
+        clickDiscard(0);
+
+        Assertions.assertEquals(newer, document.getText(), "the newer edits are kept");
+        Assertions.assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(document));
+        Assertions.assertEquals(2, warnings.size(), "removal can't be confirmed, so a warning stays");
+        Notification current = warnings.get(1);
+        Assertions.assertFalse(current.isExpired(), "a warning stays visible");
+        Assertions.assertTrue(current.getContent().contains("Nothing was discarded"), current.getContent());
+        Assertions.assertFalse(current.getContent().contains(CREDENTIAL), "the warning never shows the credential");
+
+        // Removing the credential by hand, then Discard on the current warning: confirmed gone, dismissed
+        String fixed = newer.replace(CREDENTIAL, "");
+        editAfterTheWarning(fixed);
+        clickDiscard(1);
+        Assertions.assertEquals(fixed, document.getText(), "those edits are kept too");
+        Assertions.assertTrue(current.isExpired(), "the credential is confirmed gone");
+        Assertions.assertEquals(2, warnings.size(), "no further warning");
+    }
+
+    @Test
+    @DisplayName("Discard after newer edits that removed the token: keeps the edits and dismisses the warning")
+    public void logout_DiscardAfterNewerEditsWithoutToken_KeepsEditsAndDismisses() throws Exception {
+        openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
+        watchWarningsAndAnswerConflicts(false);
+
+        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        assertOneCredentialWarning();
+        String newer = config("64344", false); // the user fixed the file by hand after the warning
+        editAfterTheWarning(newer);
+        clickDiscard(0);
+
+        Assertions.assertEquals(newer, document.getText(), "the newer edits are kept");
+        Assertions.assertTrue(warnings.get(0).isExpired(), "no credential left, so the warning is dismissed");
+        Assertions.assertEquals(1, warnings.size(), "no further warning");
+    }
+
+    @Test
+    @DisplayName("Invalid unsaved text without a credential: removed from disk, no warning")
+    public void logout_InvalidUnsavedTextWithoutCredential_NoWarning() throws Exception {
+        String unsaved = invalidUnsaved(false);
+        openWithUnsavedChanges(config("64342", true), unsaved);
+        watchWarningsAndAnswerConflicts(false);
+
+        logoutAndLetTheIdeCatchUp();
+
+        Assertions.assertTrue(warnings.isEmpty(), "nothing in the editor can bring the token back");
+        Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL));
+        Assertions.assertEquals(unsaved, document.getText());
+    }
+
+    @Test
+    @DisplayName("Valid unsaved text: the token is removed from the editor too, with no warning")
+    public void logout_ValidUnsavedText_RemovedFromTheEditorWithoutWarning() throws Exception {
+        openWithUnsavedChanges(config("64342", true), config("64343", true));
+        watchWarningsAndAnswerConflicts(false);
+
+        logoutAndLetTheIdeCatchUp();
+        saveAllLikeTheIde();
+
+        Assertions.assertTrue(warnings.isEmpty());
+        Assertions.assertFalse(document.getText().contains(CREDENTIAL));
+        Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL), "a later save keeps it removed");
     }
 }

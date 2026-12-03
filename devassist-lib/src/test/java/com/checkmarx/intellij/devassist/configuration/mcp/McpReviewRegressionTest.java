@@ -521,7 +521,10 @@ class McpReviewRegressionTest {
                 "https://iam.checkmarx.net/auth/realms/",  // empty tenant
                 "https://iam.checkmarx.net/auth/",         // no realm at all
                 "https://iam.checkmarx.net/",              // no path at all
-                "https://iam.checkmarx.net/auth/realms/a%20b" // tenant with characters a realm can't have
+                "https://iam.checkmarx.net/auth/realms/a%20b", // tenant with characters a realm can't have
+                "https://iam.checkmarx.net/auth/realms/.",     // "." would be a relative URL path segment
+                "https://iam.checkmarx.net/auth/realms/..",    // ".." would point the URL at the parent path
+                "https://iam.checkmarx.net/auth/realms/../"
             ).map(issuer -> DynamicTest.dynamicTest(issuer, () -> {
                 write(copilot, OTHER_COPILOT);
                 byte[] before = Files.readAllBytes(copilot);
@@ -567,6 +570,14 @@ class McpReviewRegressionTest {
                 String url = McpSettingsInjector.getOAuthMCPUrl(token(issuer));
                 assertTrue(url.matches("https://(eu\\.)?ast\\.checkmarx\\.net/api/security-mcp/mcp/acme"), url);
             }));
+        }
+
+        @TestFactory
+        @DisplayName("Tenant names with dots, dashes and underscores still work; only all-dot names are rejected")
+        Stream<DynamicTest> validTenantNames_WithDotsStillWork() {
+            return Stream.of("acme.eu", ".acme", "acme..", "a-b_c.1").map(tenant -> DynamicTest.dynamicTest(tenant, () ->
+                    assertEquals("https://ast.checkmarx.net/api/security-mcp/mcp/" + tenant,
+                            McpSettingsInjector.getOAuthMCPUrl(token("https://iam.checkmarx.net/auth/realms/" + tenant)))));
         }
 
         @Test
@@ -1438,10 +1449,10 @@ class McpReviewRegressionTest {
                         assertEquals("TOKEN", settings.getMcpAuthMode());
                         assertTrue(settings.isAiAgentChosenBeforeLogin(), "the first login keeps this choice");
                         assertEquals(from.name(), settings.getMcpPendingCleanupAgent());
-                        // ...and back again: the waiting agent is the one to keep, so no cleanup remains
+                        // ...and back again: the agent being left may have an entry too, so it is now the one to clean up
                         McpSettingsSave.saveSignedOut(settings, to, from, McpAuthMode.OAUTH);
                         assertEquals(from.name(), settings.getAiAgent());
-                        assertEquals("", settings.getMcpPendingCleanupAgent());
+                        assertEquals(to.name(), settings.getMcpPendingCleanupAgent());
 
                         assertArrayEquals(copilotBefore, Files.readAllBytes(copilot));
                         assertArrayEquals(aiBefore, Files.readAllBytes(aiAssistant));
@@ -1490,6 +1501,64 @@ class McpReviewRegressionTest {
                         assertTrue(servers(copilot, "servers").containsKey("other"));
                         assertTrue(servers(aiAssistant, "mcpServers").containsKey("other"));
                     }));
+        }
+
+        /**
+         * AI Assistant awaits cleanup after a signed-in switch to Copilot whose cleanup failed, so both
+         * have entries. Switching back to AI Assistant while signed out must not orphan Copilot's entry.
+         */
+        private GlobalSettingsState switchBackToPendingAgentWhileSignedOut() throws Exception {
+            copilotOAuthAndAiAssistantTokenInstalled();
+            GlobalSettingsState settings = savedSettings("GITHUB_COPILOT", "OAUTH");
+            settings.setAuthenticated(false);
+            McpPendingCleanup.mark(settings, AiAgent.JETBRAINS_AI_ASSISTANT);
+            byte[] copilotBefore = Files.readAllBytes(copilot);
+            byte[] aiBefore = Files.readAllBytes(aiAssistant);
+
+            McpSettingsSave.saveSignedOut(settings, AiAgent.GITHUB_COPILOT, AiAgent.JETBRAINS_AI_ASSISTANT, McpAuthMode.OAUTH);
+
+            assertEquals("JETBRAINS_AI_ASSISTANT", settings.getAiAgent());
+            assertEquals("GITHUB_COPILOT", settings.getMcpPendingCleanupAgent(), "the agent being left is cleaned up later");
+            assertArrayEquals(copilotBefore, Files.readAllBytes(copilot), "signed-out Apply writes no config");
+            assertArrayEquals(aiBefore, Files.readAllBytes(aiAssistant), "signed-out Apply writes no config");
+            return settings;
+        }
+
+        private McpSwitchResult signIn(GlobalSettingsState settings) throws Exception {
+            McpHandoff signIn = McpInstallService.newConfiguredHandoff(GOOD, settings, AiAgent.beginMcpSession());
+            assertNotNull(signIn);
+            assertEquals(AiAgent.JETBRAINS_AI_ASSISTANT, signIn.getInstall().getAgent());
+            QueuedExecutor ex = new QueuedExecutor();
+            CompletableFuture<McpSwitchResult> f = McpInstallService.runHandoffAsync(signIn, settings, ex);
+            ex.runAll();
+            return f.get();
+        }
+
+        @Test
+        @DisplayName("Switching back to the agent awaiting cleanup: the entry left behind is removed after the next sign-in installs")
+        void signedOutSwitchBackToPendingAgent_RemovesTheLeftEntryAfterSignIn() throws Exception {
+            GlobalSettingsState settings = switchBackToPendingAgentWhileSignedOut();
+
+            assertTrue(signIn(settings).isComplete());
+
+            assertNotNull(aiEntry(), "the selected assistant is installed");
+            assertNull(copilotEntry(), "the entry of the assistant left while signed out is removed");
+            assertEquals("", settings.getMcpPendingCleanupAgent());
+            assertTrue(servers(copilot, "servers").containsKey("other"));
+        }
+
+        @Test
+        @DisplayName("Switching back to the agent awaiting cleanup: a failed install keeps the entry left behind and the cleanup")
+        void signedOutSwitchBackToPendingAgent_FailedInstallKeepsTheLeftEntry() throws Exception {
+            GlobalSettingsState settings = switchBackToPendingAgentWhileSignedOut();
+            byte[] copilotBefore = Files.readAllBytes(copilot);
+            write(aiAssistant, "{not json");
+
+            assertFalse(signIn(settings).isComplete());
+
+            assertArrayEquals(copilotBefore, Files.readAllBytes(copilot), "the only working entry is kept");
+            assertEquals("{not json", Files.readString(aiAssistant));
+            assertEquals("GITHUB_COPILOT", settings.getMcpPendingCleanupAgent(), "retried on the next install");
         }
     }
 
