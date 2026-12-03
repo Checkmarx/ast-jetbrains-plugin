@@ -59,7 +59,7 @@ class CxOneAssistComponentTest {
     // ===== Static formatting tests =====
 
     private static String formatTitle(String raw) throws Exception {
-        Method m = CxOneAssistComponent.class.getDeclaredMethod("formatTitle", String.class);
+        Method m = com.checkmarx.intellij.devassist.ui.settings.AssistSettingsComponent.class.getDeclaredMethod("formatTitle", String.class);
         m.setAccessible(true);
         return (String) m.invoke(null, raw);
     }
@@ -99,22 +99,46 @@ class CxOneAssistComponentTest {
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {
-        Field f = target.getClass().getDeclaredField(name);
+        Field f = findField(target.getClass(), name);
         f.setAccessible(true);
         f.set(target, value);
     }
 
     private static Object getField(Object target, String name) throws Exception {
-        Field f = target.getClass().getDeclaredField(name);
+        Field f = findField(target.getClass(), name);
         f.setAccessible(true);
         return f.get(target);
     }
 
     private static Object invokePrivate(Object target, String methodName, Class<?>[] paramTypes,
                                         Object... args) throws Exception {
-        Method m = target.getClass().getDeclaredMethod(methodName, paramTypes);
+        Method m = findMethod(target.getClass(), methodName, paramTypes);
         m.setAccessible(true);
         return m.invoke(target, args);
+    }
+
+    /** The field on the class or a superclass: the page's members live in the shared AssistSettingsComponent. */
+    private static Field findField(Class<?> type, String name) throws NoSuchFieldException {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            try {
+                return c.getDeclaredField(name);
+            } catch (NoSuchFieldException ignored) {
+                // look in the superclass
+            }
+        }
+        throw new NoSuchFieldException(type.getName() + "." + name);
+    }
+
+    /** The method on the class or a superclass, like {@link #findField}. */
+    private static Method findMethod(Class<?> type, String name, Class<?>... params) throws NoSuchMethodException {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            try {
+                return c.getDeclaredMethod(name, params);
+            } catch (NoSuchMethodException ignored) {
+                // look in the superclass
+            }
+        }
+        throw new NoSuchMethodException(type.getName() + "." + name);
     }
 
     /** ComboBox is IntelliJ's class (not JComboBox), mock it to avoid type-injection errors. */
@@ -3335,6 +3359,48 @@ class CxOneAssistComponentTest {
     }
 
     @Test
+    void openMcpJson_InSettings_OpensTheFileAfterThePageWasDisposed() throws Exception {
+        FileEditorManager fem = mock(FileEditorManager.class);
+        VirtualFile vf = mock(VirtualFile.class);
+        com.intellij.openapi.Disposable closed = com.intellij.openapi.util.Disposer.newDisposable();
+        Application app = mock(Application.class);
+        doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(app).invokeLater(any(Runnable.class));
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ProjectManager> pmMock = mockStatic(ProjectManager.class);
+             MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class);
+             MockedStatic<LocalFileSystem> lfsMock = mockStatic(LocalFileSystem.class);
+             MockedStatic<FileEditorManager> femMock = mockStatic(FileEditorManager.class);
+             MockedStatic<com.intellij.openapi.ui.DialogWrapper> dialogMock =
+                     mockStatic(com.intellij.openapi.ui.DialogWrapper.class);
+             MockedStatic<ApplicationManager> appMock = mockStatic(ApplicationManager.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMock.when(ApplicationManager::getApplication).thenReturn(app);
+            pendingChangesAndConfigFileFound(pmMock, mcpMock, lfsMock, femMock, fem, vf);
+            com.intellij.openapi.ui.DialogWrapper settings = settingsDialog(closed);
+            dialogMock.when(() -> com.intellij.openapi.ui.DialogWrapper.findInstance(any())).thenReturn(settings);
+
+            invokePrivate(component, "openMcpJson", new Class[]{});
+            invokePrivate(component, "openMcpJson", new Class[]{}); // clicked twice: still opened once
+
+            verify(fem, never()).openFile(any(VirtualFile.class), anyBoolean());
+            assertTrue(component.isModified(), "this page's change is still there for Apply or OK");
+            JBLabel status = (JBLabel) getField(component, "mcpStatusLabel");
+            assertTrue(status.getText().contains("opens in the editor when you close Settings"), status.getText());
+
+            // Settings disposes the page (disposeUIResources), then the dialog itself closes
+
+            component.dispose();
+
+            com.intellij.openapi.util.Disposer.dispose(closed); // the user closes Settings (OK or Cancel)
+        }
+        verify(fem, times(1)).openFile(vf, true);
+        verify(mockState, never()).setAscaRealtime(anyBoolean()); // nothing is applied here
+    }
+
+    @Test
     void openMcpJson_OutsideADialog_OpensTheFileNow() throws Exception {
         FileEditorManager fem = mock(FileEditorManager.class);
         VirtualFile vf = mock(VirtualFile.class);
@@ -3386,8 +3452,65 @@ class CxOneAssistComponentTest {
 
     /** A status message as the page shows it, wrapped like its help text. */
     private static String shown(String message) throws Exception {
-        Method wrap = CxOneAssistComponent.class.getDeclaredMethod("wrapHelpText", String.class);
+        Method wrap = com.checkmarx.intellij.devassist.ui.settings.AssistSettingsComponent.class.getDeclaredMethod("wrapHelpText", String.class);
         wrap.setAccessible(true);
         return (String) wrap.invoke(null, message);
+    }
+
+    // ===== MCP failures after Settings closed: the warning is still logged, the closed page left alone =====
+
+    private com.intellij.openapi.diagnostic.Logger closedPageWithMockLogger(com.intellij.ui.components.JBLabel status) throws Exception {
+        com.intellij.openapi.diagnostic.Logger log = mock(com.intellij.openapi.diagnostic.Logger.class);
+        setField(component, "logger", log);
+        setField(component, "mcpStatusLabel", status);
+        component.dispose(); // Settings closed
+        return log;
+    }
+
+    @Test
+    void closedPage_failedDestinationInstall_logsTheWarning_andLeavesThePageAlone() throws Exception {
+        com.intellij.ui.components.JBLabel status = new com.intellij.ui.components.JBLabel();
+        com.intellij.openapi.diagnostic.Logger log = closedPageWithMockLogger(status);
+        com.checkmarx.intellij.devassist.aiagents.McpInstallRequest install =
+                com.checkmarx.intellij.devassist.aiagents.AiAgent.GITHUB_COPILOT.newInstallRequest(
+                        "cred", com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode.TOKEN);
+        com.checkmarx.intellij.devassist.aiagents.McpSwitchResult result =
+                mock(com.checkmarx.intellij.devassist.aiagents.McpSwitchResult.class);
+        when(result.getInstallError()).thenReturn(new RuntimeException("destination config is not valid JSON"));
+
+        invokePrivate(component, "handleSwitchResult",
+                new Class[]{com.checkmarx.intellij.devassist.aiagents.McpHandoff.class,
+                        com.checkmarx.intellij.devassist.aiagents.McpSwitchResult.class, Throwable.class},
+                com.checkmarx.intellij.devassist.aiagents.McpHandoff.of(install,
+                        com.checkmarx.intellij.devassist.aiagents.AiAgent.JETBRAINS_AI_ASSISTANT), result, (Throwable) null);
+
+        verify(log).warn(contains("Could not configure MCP for GitHub Copilot; kept the JetBrains AI Assistant entry"));
+        assertEquals("", status.getText(), "no status on the closed page");
+        assertNull(getField(component, "mcpClearTimer"), "no timer started");
+    }
+
+    @Test
+    void closedPage_failedPreviousEntryCleanup_logsTheWarning_andLeavesThePageAlone() throws Exception {
+        com.intellij.ui.components.JBLabel status = new com.intellij.ui.components.JBLabel();
+        com.intellij.openapi.diagnostic.Logger log = closedPageWithMockLogger(status);
+        com.checkmarx.intellij.devassist.aiagents.McpInstallRequest install =
+                com.checkmarx.intellij.devassist.aiagents.AiAgent.GITHUB_COPILOT.newInstallRequest(
+                        "cred", com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode.TOKEN);
+        RuntimeException cleanupError = new RuntimeException("previous config could not be written");
+        com.checkmarx.intellij.devassist.aiagents.McpSwitchResult result =
+                mock(com.checkmarx.intellij.devassist.aiagents.McpSwitchResult.class);
+        when(result.getInstallOutcome()).thenReturn(com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome.CHANGED);
+        when(result.isCleanupFailed()).thenReturn(true);
+        when(result.getCleanupError()).thenReturn(cleanupError);
+
+        invokePrivate(component, "handleSwitchResult",
+                new Class[]{com.checkmarx.intellij.devassist.aiagents.McpHandoff.class,
+                        com.checkmarx.intellij.devassist.aiagents.McpSwitchResult.class, Throwable.class},
+                com.checkmarx.intellij.devassist.aiagents.McpHandoff.of(install,
+                        com.checkmarx.intellij.devassist.aiagents.AiAgent.JETBRAINS_AI_ASSISTANT), result, (Throwable) null);
+
+        verify(log).warn(contains("Could not remove the JetBrains AI Assistant MCP entry"), eq(cleanupError));
+        assertEquals("", status.getText(), "no status on the closed page");
+        assertNull(getField(component, "mcpClearTimer"), "no timer started");
     }
 }

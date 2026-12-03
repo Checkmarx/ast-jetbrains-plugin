@@ -1571,6 +1571,106 @@ class GlobalSettingsComponentTest {
         verify(mockState).setMcpStatusChecked(true);
     }
 
+    // ===== Sign-in keeps its order of steps; the shared MCP helper only schedules the install =====
+
+    @Test
+    void completeAuthenticationSetup_RunsItsStepsInOrder_SaveScannerScheduleWelcome() throws Exception {
+        GlobalSettingsState mockSt = setupCompleteAuthDependencies(false, false, false);
+        java.util.List<String> steps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        doAnswer(inv -> steps.add("save MCP status")).when(mockState).setMcpEnabled(anyBoolean());
+        doAnswer(inv -> steps.add("save settings")).when(mockState).apply(any(GlobalSettingsState.class));
+        doAnswer(inv -> steps.add("scanner step")).when(mockSt).setAscaRealtime(anyBoolean());
+        com.checkmarx.intellij.ast.service.StateService mockStateService =
+                mock(com.checkmarx.intellij.ast.service.StateService.class);
+        com.checkmarx.intellij.devassist.aiagents.AiAgentResolution resolution =
+                mock(com.checkmarx.intellij.devassist.aiagents.AiAgentResolution.class);
+
+        try (MockedStatic<com.checkmarx.intellij.common.commands.TenantSetting> tsMock =
+                     mockStatic(com.checkmarx.intellij.common.commands.TenantSetting.class);
+             MockedStatic<GlobalSettingsState> gsMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<com.checkmarx.intellij.ast.service.StateService> ssMock =
+                     mockStatic(com.checkmarx.intellij.ast.service.StateService.class);
+             MockedStatic<com.checkmarx.intellij.devassist.aiagents.McpSignInSetup> signIn =
+                     mockStatic(com.checkmarx.intellij.devassist.aiagents.McpSignInSetup.class);
+             MockedConstruction<GlobalSettingsSensitiveState> ignored = mockConstruction(GlobalSettingsSensitiveState.class);
+             MockedConstruction<com.checkmarx.intellij.ast.ui.WelcomeDialog> wdMock =
+                     mockConstruction(com.checkmarx.intellij.ast.ui.WelcomeDialog.class,
+                             (dialog, context) -> steps.add("welcome dialog"))) {
+            tsMock.when(() -> com.checkmarx.intellij.common.commands.TenantSetting.isAiMcpServerEnabled(any(), any()))
+                    .thenReturn(true);
+            gsMock.when(GlobalSettingsState::getInstance).thenReturn(mockSt);
+            ssMock.when(com.checkmarx.intellij.ast.service.StateService::getInstance).thenReturn(mockStateService);
+            signIn.when(() -> com.checkmarx.intellij.devassist.aiagents.McpSignInSetup.resolveAndInstall(
+                            any(), eq(mockState), eq("api-key"), anyLong(), any()))
+                    .thenAnswer(inv -> {
+                        steps.add("schedule MCP install");
+                        return resolution;
+                    });
+
+            invokePrivate(component, "completeAuthenticationSetup", new Class[]{String.class}, "api-key");
+
+            assertEquals(java.util.List.of("save MCP status", "save settings", "scanner step",
+                    "schedule MCP install", "welcome dialog"), steps.stream().distinct().collect(java.util.stream.Collectors.toList()));
+            // The welcome dialog gets the resolution of this sign-in
+            assertEquals(1, wdMock.constructed().size());
+        }
+    }
+
+    @Test
+    void completeAuthenticationSetup_SupersededInstall_ShowsNoNotification_AChangedOneDoes() throws Exception {
+        for (com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome outcome : new com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome[]{
+                com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome.SUPERSEDED,
+                com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome.CHANGED}) {
+            GlobalSettingsState mockSt = setupCompleteAuthDependencies(true, true, true);
+            com.checkmarx.intellij.ast.service.StateService mockStateService =
+                    mock(com.checkmarx.intellij.ast.service.StateService.class);
+            com.checkmarx.intellij.devassist.aiagents.AiAgentResolution resolution =
+                    mock(com.checkmarx.intellij.devassist.aiagents.AiAgentResolution.class);
+            com.checkmarx.intellij.devassist.aiagents.McpSwitchResult result =
+                    mock(com.checkmarx.intellij.devassist.aiagents.McpSwitchResult.class);
+            when(result.isSuperseded()).thenReturn(outcome == com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome.SUPERSEDED);
+            when(result.getInstallOutcome()).thenReturn(outcome);
+
+            try (MockedStatic<com.checkmarx.intellij.common.commands.TenantSetting> tsMock =
+                         mockStatic(com.checkmarx.intellij.common.commands.TenantSetting.class);
+                 MockedStatic<GlobalSettingsState> gsMock = mockStatic(GlobalSettingsState.class);
+                 MockedStatic<com.checkmarx.intellij.ast.service.StateService> ssMock =
+                         mockStatic(com.checkmarx.intellij.ast.service.StateService.class);
+                 MockedStatic<com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver> resolver =
+                         mockStatic(com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver.class);
+                 MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService> install =
+                         mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService.class);
+                 MockedStatic<javax.swing.SwingUtilities> swing = mockStatic(javax.swing.SwingUtilities.class);
+                 MockedStatic<com.checkmarx.intellij.common.utils.Utils> utils =
+                         mockStatic(com.checkmarx.intellij.common.utils.Utils.class, CALLS_REAL_METHODS);
+                 MockedConstruction<GlobalSettingsSensitiveState> ignored = mockConstruction(GlobalSettingsSensitiveState.class);
+                 MockedConstruction<com.checkmarx.intellij.ast.ui.WelcomeDialog> wdMock =
+                         mockConstruction(com.checkmarx.intellij.ast.ui.WelcomeDialog.class)) {
+                tsMock.when(() -> com.checkmarx.intellij.common.commands.TenantSetting.isAiMcpServerEnabled(any(), any()))
+                        .thenReturn(true);
+                gsMock.when(GlobalSettingsState::getInstance).thenReturn(mockSt);
+                ssMock.when(com.checkmarx.intellij.ast.service.StateService::getInstance).thenReturn(mockStateService);
+                resolver.when(() -> com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver.resolve(any(), any()))
+                        .thenReturn(resolution);
+                install.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService
+                                .configuredHandoffAsync(anyString(), any(), anyLong()))
+                        .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(result));
+                swing.when(() -> javax.swing.SwingUtilities.invokeLater(any())).thenAnswer(inv -> {
+                    ((Runnable) inv.getArgument(0)).run();
+                    return null;
+                });
+                utils.when(() -> com.checkmarx.intellij.common.utils.Utils.showNotification(
+                        any(), any(), any(), any(), anyBoolean(), any())).thenAnswer(inv -> null);
+
+                invokePrivate(component, "completeAuthenticationSetup", new Class[]{String.class}, "api-key");
+
+                utils.verify(() -> com.checkmarx.intellij.common.utils.Utils.showNotification(
+                                any(), any(), any(), any(), anyBoolean(), any()),
+                        times(outcome == com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome.SUPERSEDED ? 0 : 1));
+            }
+        }
+    }
+
     @Test
     void completeAuthenticationSetup_WhenFirstCheckAndMcpEnabled_EnablesAllScanners() throws Exception {
         GlobalSettingsState mockSt = setupCompleteAuthDependencies(false, false, false);
@@ -1931,81 +2031,6 @@ class GlobalSettingsComponentTest {
     }
 
     // ===== installMcpAsync() =====
-
-    @Test
-    void installMcpAsync_WhenMcpModified_ShowsConfigSavedNotification() throws Exception {
-        com.intellij.openapi.application.Application mockApp =
-                mock(com.intellij.openapi.application.Application.class);
-
-        try (MockedStatic<com.intellij.openapi.application.ApplicationManager> appMock =
-                     mockStatic(com.intellij.openapi.application.ApplicationManager.class);
-             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector> mcpMock =
-                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.class);
-             MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class)) {
-
-            appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
-            doNothing().when(mockApp).invokeLater(any());
-            // Covers the token install path explicitly (the default mode is OAuth)
-            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
-            mcpMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.installForCopilot(any()))
-                   .thenReturn(Boolean.TRUE);
-            bundleMock.when(() -> Bundle.message(any())).thenReturn("msg");
-
-            assertDoesNotThrow(() ->
-                    invokePrivate(component, "installMcpAsync", new Class[]{String.class, long.class}, "api-key",
-                            com.checkmarx.intellij.devassist.aiagents.AiAgent.currentMcpSession()));
-        }
-    }
-
-    @Test
-    void installMcpAsync_WhenMcpAlreadyUpToDate_ShowsUpToDateNotification() throws Exception {
-        com.intellij.openapi.application.Application mockApp =
-                mock(com.intellij.openapi.application.Application.class);
-
-        try (MockedStatic<com.intellij.openapi.application.ApplicationManager> appMock =
-                     mockStatic(com.intellij.openapi.application.ApplicationManager.class);
-             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector> mcpMock =
-                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.class);
-             MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class)) {
-
-            appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
-            doNothing().when(mockApp).invokeLater(any());
-            // Covers the token install path explicitly (the default mode is OAuth)
-            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
-            mcpMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.installForCopilot(any()))
-                   .thenReturn(Boolean.FALSE);
-            bundleMock.when(() -> Bundle.message(any())).thenReturn("msg");
-
-            assertDoesNotThrow(() ->
-                    invokePrivate(component, "installMcpAsync", new Class[]{String.class, long.class}, "refresh-token",
-                            com.checkmarx.intellij.devassist.aiagents.AiAgent.currentMcpSession()));
-        }
-    }
-
-    @Test
-    void installMcpAsync_WhenMcpThrows_ShowsErrorNotification() throws Exception {
-        com.intellij.openapi.application.Application mockApp =
-                mock(com.intellij.openapi.application.Application.class);
-
-        try (MockedStatic<com.intellij.openapi.application.ApplicationManager> appMock =
-                     mockStatic(com.intellij.openapi.application.ApplicationManager.class);
-             MockedStatic<com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector> mcpMock =
-                     mockStatic(com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.class);
-             MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class)) {
-
-            appMock.when(com.intellij.openapi.application.ApplicationManager::getApplication).thenReturn(mockApp);
-            doNothing().when(mockApp).invokeLater(any());
-            // Covers the token install path explicitly (the default mode is OAuth)
-            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
-            mcpMock.when(() -> com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector.installForCopilot(any()))
-                   .thenThrow(new RuntimeException("install error"));
-            bundleMock.when(() -> Bundle.message(any())).thenReturn("msg");
-
-            assertDoesNotThrow(() ->
-                    invokePrivate(component, "installMcpAsync", new Class[]{String.class, long.class}, "api-key",
-                            com.checkmarx.intellij.devassist.aiagents.AiAgent.currentMcpSession()));
-        }
-    }
 
     // ===== notifyLogout / notifyAuthSuccess / notifyAuthError — lambda body coverage =====
 

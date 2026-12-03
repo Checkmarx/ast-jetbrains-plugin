@@ -16,12 +16,8 @@ import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.InputValidator;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
-import com.checkmarx.intellij.devassist.configuration.mcp.McpConfigUnreadableException;
-import com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService;
-import com.checkmarx.intellij.devassist.configuration.mcp.McpOAuthTenantUnresolvedException;
 import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
-import com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome;
-import com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver;
+import com.checkmarx.intellij.devassist.aiagents.McpSignInSetup;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
 import com.checkmarx.intellij.devassist.utils.DevAssistConstants;
 import com.intellij.ide.DataManager;
@@ -397,10 +393,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             // First time checking MCP status (new user or plugin upgrade scenario)
             if (mcpServerEnabled) {
                 autoEnableAllRealtimeScanners(); // Enable scanners with preference detection
-                agentResolution = AiAgentLoginResolver.resolve(project, SETTINGS_STATE);
-                if (!agentResolution.isMcpSetupSkipped()) {
-                    installMcpAsync(credential, mcpSession);
-                }
+                agentResolution = McpSignInSetup.resolveAndInstall(project, SETTINGS_STATE, credential, mcpSession,
+                        result -> McpSignInSetup.notifyResult(project, result));
             } else {
                 disableAllRealtimeScanners(); // Disable scanners while preserving preferences
             }
@@ -410,10 +404,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             if (mcpServerEnabled) {
                 LOGGER.debug("[Auth] MCP re-enabled - restoring user preferences");
                 autoEnableAllRealtimeScanners(); // Restore user preferences
-                agentResolution = AiAgentLoginResolver.resolve(project, SETTINGS_STATE);
-                if (!agentResolution.isMcpSetupSkipped()) {
-                    installMcpAsync(credential, mcpSession);
-                }
+                agentResolution = McpSignInSetup.resolveAndInstall(project, SETTINGS_STATE, credential, mcpSession,
+                        result -> McpSignInSetup.notifyResult(project, result));
             } else {
                 LOGGER.debug("[Auth] MCP disabled - preserving user preferences and disabling scanners");
                 disableAllRealtimeScanners(); // Preserve preferences before disabling
@@ -421,78 +413,14 @@ public class GlobalSettingsComponent implements SettingsComponent {
         } else {
             // MCP status unchanged - preserve existing scanner settings and user preferences
             if (mcpServerEnabled) {
-                agentResolution = AiAgentLoginResolver.resolve(project, SETTINGS_STATE);
-                if (!agentResolution.isMcpSetupSkipped()) {
-                    installMcpAsync(credential, mcpSession);
-                }
+                agentResolution = McpSignInSetup.resolveAndInstall(project, SETTINGS_STATE, credential, mcpSession,
+                        result -> McpSignInSetup.notifyResult(project, result));
                 LOGGER.debug("[Auth] MCP unchanged (enabled) - user preferences preserved");
             } else {
                 LOGGER.debug("[Auth] MCP unchanged (disabled) - user preferences preserved");
             }
         }
         showWelcomeDialog(mcpServerEnabled, agentResolution);
-    }
-
-    private void installMcpAsync(String credential, long mcpSession) {
-        if (credential == null || credential.isBlank()) {
-            return;
-        }
-        // Supersedes older installs/logout cleanup and is superseded by a later Apply, switch or logout.
-        // Install and pending switch cleanup are reserved together so a logout can't land between them.
-        // Built off the UI thread: deciding an unset mode reads Copilot's config.
-        McpInstallService.configuredHandoffAsync(credential, SETTINGS_STATE, mcpSession)
-                .handle((switchResult, error) -> {
-                    if (error == null && switchResult == null) {
-                        return null; // the sign-in session ended before the install was reserved
-                    }
-                    if (switchResult != null && switchResult.isSuperseded()) {
-                        return null; // a newer request owns the config and its notification
-                    }
-                    Throwable failure = error != null ? error
-                            : switchResult.getInstallError() != null ? switchResult.getInstallError()
-                            : switchResult.getCleanupError();
-                    Object result = failure != null ? failure
-                            : switchResult.getInstallOutcome() == McpWriteOutcome.CHANGED;
-                    SwingUtilities.invokeLater(() -> notifyMcpInstallResult(result));
-                    return null;
-                });
-    }
-
-    /** result is a Throwable on failure, else whether the config changed. */
-    private void notifyMcpInstallResult(Object result) {
-        if (result instanceof Throwable) {
-            Throwable error = (Throwable) result;
-            McpConfigUnreadableException unreadable = McpConfigUnreadableException.find(error);
-            String message;
-            if (unreadable != null) {
-                message = Bundle.message(Resource.MCP_CONFIG_UNREADABLE, unreadable.getConfigPath());
-            } else if (McpOAuthTenantUnresolvedException.find(error) != null) {
-                message = Bundle.message(Resource.MCP_OAUTH_TENANT_UNRESOLVED);
-            } else {
-                message = Bundle.message(Resource.MCP_INSTALL_ERROR);
-            }
-            Utils.showNotification(
-                    Bundle.message(Resource.MCP_NOTIFICATION_TITLE),
-                    message,
-                    NotificationType.ERROR,
-                    project, false,""
-            );
-            LOGGER.warn("MCP install error: " + error.getMessage());
-        } else if (Boolean.TRUE.equals(result)) {
-            Utils.showNotification(
-                    Bundle.message(Resource.MCP_NOTIFICATION_TITLE),
-                    Bundle.message(Resource.MCP_CONFIG_SAVED),
-                    NotificationType.INFORMATION,
-                    project,false,""
-            );
-        } else if (Boolean.FALSE.equals(result)) {
-            Utils.showNotification(
-                    Bundle.message(Resource.MCP_NOTIFICATION_TITLE),
-                    Bundle.message(Resource.MCP_CONFIG_UP_TO_DATE),
-                    NotificationType.INFORMATION,
-                    project,false,""
-            );
-        }
     }
 
     /**
