@@ -26,7 +26,7 @@ public final class GlobalScannerController implements SettingsListener {
     @Getter
     private final Map<ScanEngine, Boolean> scannerStateMap = new EnumMap<>(ScanEngine.class);
     private final Set<String> activeScannerProjectSet = ConcurrentHashMap.newKeySet();
-    private DevAssistSeverityThreshold appliedSeverityThreshold;
+    private volatile DevAssistSeverityThreshold appliedSeverityThreshold;
 
     /**
      * Get the singleton instance of GlobalScannerController
@@ -77,10 +77,7 @@ public final class GlobalScannerController implements SettingsListener {
             updateScannerState(state);
             severityThresholdChanged = updateSeverityThreshold(state);
         }
-        if (severityThresholdChanged && state.isAuthenticated()) {
-            restartEnabledScannersInOpenProjects();
-        }
-        this.syncAll(state);
+        this.syncAll(state, severityThresholdChanged);
     }
 
     private boolean updateSeverityThreshold(GlobalSettingsState state) {
@@ -92,16 +89,6 @@ public final class GlobalScannerController implements SettingsListener {
         appliedSeverityThreshold = threshold;
         return true;
     }
-
-    private synchronized void restartEnabledScannersInOpenProjects() {
-        for (Project project : ProjectManager.getInstance().getOpenProjects()) {
-            ScannerLifeCycleManager mgr = project.getService(ScannerLifeCycleManager.class);
-            if (mgr != null) {
-                mgr.restartEnabledScanners(this);
-            }
-        }
-    }
-
 
     /**
      * Indicates whether the specified scanner type is globally enabled according to the most
@@ -176,6 +163,10 @@ public final class GlobalScannerController implements SettingsListener {
      * Calls @updateFromGlobal method for each project
      */
     public synchronized void syncAll(GlobalSettingsState state) {
+        syncAll(state, false);
+    }
+
+    public synchronized void syncAll(GlobalSettingsState state, boolean forceRestart) {
         if (!state.isAuthenticated()) {
             for (Project project : ProjectManager.getInstance().getOpenProjects()) {
                 ScannerLifeCycleManager mgr = project.getService(ScannerLifeCycleManager.class);
@@ -186,7 +177,7 @@ public final class GlobalScannerController implements SettingsListener {
         for (Project project : ProjectManager.getInstance().getOpenProjects()) {
             ScannerLifeCycleManager mgr = project.getService(ScannerLifeCycleManager.class);
             if (mgr != null) {
-                mgr.updateFromGlobal(this);
+                mgr.updateFromGlobal(this, forceRestart);
             }
         }
     }
