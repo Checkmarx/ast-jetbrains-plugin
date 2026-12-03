@@ -223,6 +223,21 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
         return f.get(comp);
     }
 
+    /**
+     * With no saved auth mode the page detects it in the background, keeping the auth-mode dropdown
+     * and Install MCP disabled meanwhile; waits until that finishes, as a user would see it. Whether a
+     * mode is saved depends on earlier tests (the settings state is shared), so tests can't assume either.
+     */
+    private static void waitForAuthModeDetection(CxOneAssistComponent comp) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+        while ((boolean) field(comp, "authModeDetectionPending")) {
+            Assertions.assertTrue(System.nanoTime() < deadline, "auth-mode detection finishes");
+            com.intellij.testFramework.EdtTestUtil.runInEdtAndWait(
+                    com.intellij.testFramework.PlatformTestUtil::dispatchAllInvocationEventsInIdeEventQueue);
+            Thread.sleep(10);
+        }
+    }
+
     @Test
     public void signedOut_disablesVisibleScannerSettings_andKeepsMcpSectionsUsable() throws Exception {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
@@ -231,6 +246,7 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
         state.setDevAssistLicenseEnabled(false);
 
         CxOneAssistComponent comp = new CxOneAssistComponent();
+        waitForAuthModeDetection(comp);
         java.util.List<String> titles = visibleSectionTitles(comp);
         Assertions.assertTrue(indexOfSection(titles, MCP_SECTIONS[0]) > 0, "scanner headings are visible");
         assertMcpSectionsInVsCodeOrder(titles);
@@ -311,6 +327,7 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
 
         CxOneAssistComponent comp = new CxOneAssistComponent(); // open
         comp.reset();                                            // reset
+        waitForAuthModeDetection(comp); // a late detection must not race the user's pick below
         // Change only the auth mode (no assistant change, so no plugin dialogs in this headless test)
         JComboBox<?> authCombo = (JComboBox<?>) field(comp, "mcpAuthModeCombo");
         authCombo.setSelectedIndex(authCombo.getSelectedIndex() == 0 ? 1 : 0);

@@ -887,6 +887,21 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
         return f.get(comp);
     }
 
+    /**
+     * With no saved auth mode the page detects it in the background, keeping the auth-mode dropdown
+     * and Install MCP disabled meanwhile; waits until that finishes, as a user would see it. Whether a
+     * mode is saved depends on earlier tests (the settings state is shared), so tests can't assume either.
+     */
+    private static void waitForAuthModeDetection(RealtimeScannersSettingsComponent comp) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+        while ((boolean) field(comp, "authModeDetectionPending")) {
+            Assertions.assertTrue(System.nanoTime() < deadline, "auth-mode detection finishes");
+            com.intellij.testFramework.EdtTestUtil.runInEdtAndWait(
+                    com.intellij.testFramework.PlatformTestUtil::dispatchAllInvocationEventsInIdeEventQueue);
+            Thread.sleep(10);
+        }
+    }
+
     /** Index of the visible bold section title ending in {@code section}, top to bottom. */
     private static int sectionIndex(RealtimeScannersSettingsComponent comp, String section) {
         int i = 0;
@@ -917,6 +932,7 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
         state.setDevAssistLicenseEnabled(false);
         RealtimeScannersSettingsComponent comp = new RealtimeScannersSettingsComponent();
         try {
+            waitForAuthModeDetection(comp);
             for (String name : new String[]{"ascaCheckbox", "ossCheckbox", "secretsCheckbox",
                     "containersCheckbox", "iacCheckbox", "containersToolCombo"}) {
                 JComponent control = (JComponent) field(comp, name);
