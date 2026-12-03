@@ -197,8 +197,8 @@ public class GlobalScannerControllerTest {
         controller.settingsApplied();
         controller.settingsApplied();
 
-        verify(mgr, times(1)).restartEnabledScanners(controller);
-        verify(mgr, times(2)).updateFromGlobal(controller);
+        verify(mgr, times(1)).updateFromGlobal(controller, true);
+        verify(mgr, times(1)).updateFromGlobal(controller, false);
     }
 
     @Test
@@ -209,8 +209,8 @@ public class GlobalScannerControllerTest {
 
         controller.settingsApplied();
 
-        verify(mgr, never()).restartEnabledScanners(any());
-        verify(mgr).updateFromGlobal(controller);
+        verify(mgr, never()).updateFromGlobal(any(), eq(true));
+        verify(mgr).updateFromGlobal(controller, false);
     }
 
     @Test
@@ -222,7 +222,7 @@ public class GlobalScannerControllerTest {
 
         controller.settingsApplied();
 
-        verify(mgr, never()).restartEnabledScanners(any());
+        verify(mgr, never()).updateFromGlobal(any(), anyBoolean());
         verify(mgr).stopAll();
     }
 }

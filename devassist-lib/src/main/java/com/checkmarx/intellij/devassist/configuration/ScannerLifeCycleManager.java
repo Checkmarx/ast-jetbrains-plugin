@@ -16,8 +16,6 @@ import lombok.Getter;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.List;
-
 /**
  * ScannerLifeCycleManager is a Project level service i.e., it is distinct for each project
  * Manages the Lifecycle of Scanner for the project
@@ -61,12 +59,30 @@ public final class ScannerLifeCycleManager implements Disposable {
      * @param controller global controller supplying enablement flags
      */
     public synchronized void updateFromGlobal(@NotNull GlobalScannerController controller) {
+        updateFromGlobal(controller, false);
+    }
+
+    public synchronized void updateFromGlobal(@NotNull GlobalScannerController controller, boolean forceRestart) {
+        if (forceRestart) {
+            DevAssistScanStateHolder scanStateHolder = DevAssistScanStateHolder.getInstance(project);
+            if (scanStateHolder != null) {
+                scanStateHolder.clear();
+            }
+        }
         for (ScanEngine type : ScanEngine.values()) {
             boolean isEnabled = controller.isScannerGloballyEnabled(type);
-            if (isEnabled) start(type);
-            else stop(type);
+            if (isEnabled) {
+                if (forceRestart) stop(type);
+                start(type);
+            } else {
+                stop(type);
+            }
         }
-        startInspection();
+        if (forceRestart) {
+            restartDaemon();
+        } else {
+            startInspection();
+        }
     }
 
     /**
@@ -97,14 +113,7 @@ public final class ScannerLifeCycleManager implements Disposable {
         registry.deregisterScanner(scannerType.name());
     }
 
-    public synchronized void restartEnabledScanners(@NotNull GlobalScannerController controller) {
-        List<ScanEngine> enabledScanners = controller.getEnabledScanners();
-        enabledScanners.forEach(this::stop);
-        DevAssistScanStateHolder scanStateHolder = DevAssistScanStateHolder.getInstance(project);
-        if (scanStateHolder != null) {
-            scanStateHolder.clear();
-        }
-        enabledScanners.forEach(this::start);
+    private void restartDaemon() {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (!project.isDisposed()) {
                 DaemonCodeAnalyzer.getInstance(project).restart();

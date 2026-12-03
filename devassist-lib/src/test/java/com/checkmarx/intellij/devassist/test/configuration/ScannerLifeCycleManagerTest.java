@@ -22,8 +22,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -159,8 +157,11 @@ class ScannerLifeCycleManagerTest {
     }
 
     @Test
-    void restartEnabledScanners_restartsEnabledScannersClearsTimestampsAndRestartsHighlighting() {
-        when(mockController.getEnabledScanners()).thenReturn(List.of(ScanEngine.OSS, ScanEngine.IAC));
+    void updateFromGlobal_forceRestart_restartsEnabledScannersClearsTimestampsAndRestartsHighlighting() {
+        for (ScanEngine engine : ScanEngine.values()) {
+            when(mockController.isScannerGloballyEnabled(engine))
+                    .thenReturn(engine == ScanEngine.OSS || engine == ScanEngine.IAC);
+        }
         DevAssistScanStateHolder scanStateHolder = new DevAssistScanStateHolder();
         scanStateHolder.updateTimeStamp("/project/package.json", 42L);
         when(mockProject.getService(DevAssistScanStateHolder.class)).thenReturn(scanStateHolder);
@@ -176,17 +177,33 @@ class ScannerLifeCycleManagerTest {
             }).when(app).invokeLater(any(Runnable.class), any(ModalityState.class));
             daemonStatic.when(() -> DaemonCodeAnalyzer.getInstance(mockProject)).thenReturn(daemon);
 
-            manager.restartEnabledScanners(mockController);
+            manager.updateFromGlobal(mockController, true);
 
             InOrder order = inOrder(mockRegistry);
             order.verify(mockRegistry).deregisterScanner(ScanEngine.OSS.name());
-            order.verify(mockRegistry).deregisterScanner(ScanEngine.IAC.name());
             order.verify(mockRegistry).registerScanner(ScanEngine.OSS.name());
+            order.verify(mockRegistry).deregisterScanner(ScanEngine.IAC.name());
             order.verify(mockRegistry).registerScanner(ScanEngine.IAC.name());
-            verify(mockRegistry, never()).deregisterScanner(ScanEngine.ASCA.name());
+            verify(mockRegistry).deregisterScanner(ScanEngine.ASCA.name());
             verify(mockRegistry, never()).registerScanner(ScanEngine.ASCA.name());
             assertNull(scanStateHolder.getTimeStamp("/project/package.json"));
             verify(daemon).restart();
+        }
+    }
+
+    @Test
+    void updateFromGlobal_withoutForceRestart_keepsTimestampsAndDoesNotRestartHighlighting() {
+        when(mockController.isScannerGloballyEnabled(any(ScanEngine.class))).thenReturn(true);
+        DevAssistScanStateHolder scanStateHolder = new DevAssistScanStateHolder();
+        scanStateHolder.updateTimeStamp("/project/package.json", 42L);
+        when(mockProject.getService(DevAssistScanStateHolder.class)).thenReturn(scanStateHolder);
+
+        try (MockedConstruction<DevAssistInspectionMgr> ignored =
+                     mockConstruction(DevAssistInspectionMgr.class)) {
+            manager.updateFromGlobal(mockController, false);
+
+            assertEquals(42L, scanStateHolder.getTimeStamp("/project/package.json"));
+            verify(mockRegistry, never()).deregisterScanner(anyString());
         }
     }
 }
