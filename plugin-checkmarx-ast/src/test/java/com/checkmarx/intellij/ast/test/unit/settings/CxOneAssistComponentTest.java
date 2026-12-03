@@ -5,6 +5,7 @@ import com.checkmarx.intellij.ast.settings.CxOneAssistComponent;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsSensitiveState;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.settings.SettingsListener;
@@ -131,6 +132,10 @@ class CxOneAssistComponentTest {
         setField(component, "iacCheckbox", new JBCheckBox());
         setField(component, "containersToolCombo", mockCombo("docker"));
         setField(component, "aiAgentCombo", mockCombo("GitHub Copilot"));
+        ComboBox<DevAssistSeverityThreshold> severityCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
+        severityCombo.setSelectedItem(DevAssistSeverityThreshold.HIGH);
+        setField(component, "severityThresholdCombo", severityCombo);
+        setField(component, "severityThresholdHint", new JBLabel());
         setField(component, "mcpStatusLabel", new JBLabel());
         setField(component, "assistMessageLabel", new JBLabel());
         setField(component, "state", mockState);
@@ -1933,5 +1938,80 @@ class CxOneAssistComponentTest {
 
         // Should still be "docker" - returned early without changing anything
         assertEquals("docker", getField(component, "lastNotificationEngine"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private ComboBox<DevAssistSeverityThreshold> severityCombo() throws Exception {
+        return (ComboBox<DevAssistSeverityThreshold>) getField(component, "severityThresholdCombo");
+    }
+
+    @Test
+    void isModified_WhenSeverityThresholdDiffersFromState_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.MEDIUM);
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            assertTrue(component.isModified());
+        }
+    }
+
+    @Test
+    void apply_PersistsSelectedSeverityThresholdName() throws Exception {
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getContainersTool()).thenReturn("docker");
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.LOW);
+        Application mockApp = mockApplicationRunningPooledThreadInline();
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class);
+             MockedStatic<CxWrapperFactory> factoryMock = mockStatic(CxWrapperFactory.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            factoryMock.when(CxWrapperFactory::build).thenReturn(mock(CxWrapper.class));
+
+            component.apply();
+        }
+
+        verify(mockState).setDevAssistSeverityThreshold("LOW");
+    }
+
+    @Test
+    void reset_SelectsSeverityThresholdFromStateAndShowsIncludedSeverities() throws Exception {
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("MEDIUM");
+        when(mockState.getContainersTool()).thenReturn("docker");
+        setField(component, "mainPanel", new JPanel());
+        Application mockApp = mockApplicationRunningPooledThreadInline();
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.reset();
+        }
+
+        assertEquals(DevAssistSeverityThreshold.MEDIUM, severityCombo().getSelectedItem());
+        String hint = ((JBLabel) getField(component, "severityThresholdHint")).getText();
+        assertTrue(hint.contains("Critical, High &amp; Medium") || hint.contains("Critical, High & Medium"), hint);
+    }
+
+    @Test
+    void reset_WhenSeverityThresholdMissing_SelectsHigh() throws Exception {
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn(null);
+        when(mockState.getContainersTool()).thenReturn("docker");
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.LOW);
+        setField(component, "mainPanel", new JPanel());
+        Application mockApp = mockApplicationRunningPooledThreadInline();
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.reset();
+        }
+
+        assertEquals(DevAssistSeverityThreshold.HIGH, severityCombo().getSelectedItem());
     }
 }

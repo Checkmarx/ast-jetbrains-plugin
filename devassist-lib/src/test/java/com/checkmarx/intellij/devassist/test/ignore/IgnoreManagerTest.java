@@ -1,5 +1,6 @@
 package com.checkmarx.intellij.devassist.test.ignore;
 
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.devassist.ignore.IgnoreEntry;
 import com.checkmarx.intellij.devassist.ignore.IgnoreFileManager;
 import com.checkmarx.intellij.devassist.ignore.IgnoreManager;
@@ -98,6 +99,38 @@ class IgnoreManagerTest {
         List<IgnoreEntry> entries = ignoreManager.getIgnoredEntries();
         assertNotNull(entries);
         assertTrue(entries.isEmpty());
+    }
+
+    private static IgnoreEntry entryWithSeverity(String severity) {
+        IgnoreEntry entry = new IgnoreEntry();
+        entry.setSeverity(severity);
+        return entry;
+    }
+
+    @Test
+    void testGetVisibleIgnoredEntriesHidesEntriesBelowThreshold() {
+        IgnoreEntry critical = entryWithSeverity("Critical");
+        IgnoreEntry high = entryWithSeverity("HIGH");
+        IgnoreEntry medium = entryWithSeverity("Medium");
+        IgnoreEntry low = entryWithSeverity("low");
+        IgnoreEntry malicious = entryWithSeverity("Malicious");
+        IgnoreEntry noSeverity = entryWithSeverity(null);
+        IgnoreEntry unknown = entryWithSeverity("Unknown");
+        when(ignoreFileManager.getAllIgnoreEntries())
+                .thenReturn(List.of(critical, high, medium, low, malicious, noSeverity, unknown));
+        GlobalSettingsState state = mock(GlobalSettingsState.class);
+
+        try (MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class)) {
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+
+            when(state.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+            assertEquals(List.of(critical, high, malicious, noSeverity, unknown), ignoreManager.getVisibleIgnoredEntries());
+
+            when(state.getDevAssistSeverityThreshold()).thenReturn("LOW");
+            assertEquals(List.of(critical, high, medium, low, malicious, noSeverity, unknown),
+                    ignoreManager.getVisibleIgnoredEntries());
+        }
+        verify(ignoreFileManager, never()).saveIgnoreDataToDisk();
     }
 
     @Test

@@ -1,13 +1,19 @@
 package com.checkmarx.intellij.devassist.test.scanners.containers;
 
 
+import com.checkmarx.ast.containersrealtime.ContainersRealtimeResults;
+import com.checkmarx.ast.wrapper.CxWrapper;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
+import com.checkmarx.intellij.common.wrapper.CxWrapperFactory;
 import com.checkmarx.intellij.devassist.common.ScanResult;
 import com.checkmarx.intellij.devassist.configuration.ScannerConfig;
+import com.checkmarx.intellij.devassist.ignore.IgnoreManager;
 import com.checkmarx.intellij.devassist.scanners.containers.ContainerScannerService;
 import com.checkmarx.intellij.devassist.utils.DevAssistUtils;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
@@ -15,11 +21,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -303,6 +311,70 @@ public class ContainerScannerServiceTest {
         assertNotNull(hash);
         assertEquals(16, hash.length());
         assertTrue(hash.matches("[0-9a-f]+"), "Hash should be hexadecimal");
+    }
+
+    private static final String IGNORE_FILE = "/project/.idea/.checkmarxIgnoredTempList";
+
+    private static class TestableContainerScannerService extends ContainerScannerService {
+        private final Path tempRoot;
+
+        TestableContainerScannerService(Path tempRoot) {
+            this.tempRoot = tempRoot;
+        }
+
+        @Override
+        protected String getTempSubFolderPath(String baseDir) {
+            return tempRoot.resolve(baseDir).toString();
+        }
+    }
+
+    private CxWrapper scanWithSeverityThreshold(String persistedThreshold, boolean hasIgnoredEntries) throws Exception {
+        PsiFile psiFile = mockPsiFile("Dockerfile", null, "/project/Dockerfile", true);
+        when(psiFile.getProject()).thenReturn(mock(Project.class));
+        ContainerScannerService testService = new TestableContainerScannerService(tempDir);
+        CxWrapper wrapper = mock(CxWrapper.class);
+        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
+             MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class);
+             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class,
+                     (mock, context) -> when(mock.hasIgnoredEntries(any())).thenReturn(hasIgnoredEntries))) {
+            utils.when(() -> DevAssistUtils.getFileContent(psiFile)).thenReturn("FROM nginx:1.25");
+            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any(Project.class))).thenReturn(IGNORE_FILE);
+            utils.when(DevAssistUtils::getSeverityThreshold).thenCallRealMethod();
+            GlobalSettingsState state = mock(GlobalSettingsState.class);
+            when(state.getDevAssistSeverityThreshold()).thenReturn(persistedThreshold);
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+            ContainersRealtimeResults results = mock(ContainersRealtimeResults.class);
+            when(results.getImages()).thenReturn(List.of());
+            when(wrapper.containersRealtimeScan(anyString(), anyString(), any())).thenReturn(results);
+            factory.when(CxWrapperFactory::build).thenReturn(wrapper);
+
+            assertNotNull(testService.scan(psiFile, "/project/Dockerfile"));
+        }
+        return wrapper;
+    }
+
+    @Test
+    @DisplayName("scan passes the configured severity threshold in lowercase")
+    void scan_passesConfiguredSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("LOW", false);
+        verify(wrapper).containersRealtimeScan(anyString(), eq(IGNORE_FILE), eq("low"));
+    }
+
+    @Test
+    @DisplayName("scan passes high when the severity threshold setting is blank")
+    void scan_passesHighWhenSeverityThresholdBlank() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("  ", false);
+        verify(wrapper).containersRealtimeScan(anyString(), eq(IGNORE_FILE), eq("high"));
+    }
+
+    @Test
+    @DisplayName("full scan for ignored entries runs without the severity threshold")
+    void scan_fullScanRunsWithoutSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("CRITICAL", true);
+        verify(wrapper).containersRealtimeScan(anyString(), eq(IGNORE_FILE), eq("critical"));
+        verify(wrapper).containersRealtimeScan(anyString(), eq(""));
+        verify(wrapper, never()).containersRealtimeScan(anyString(), eq(""), any());
     }
 
     private PsiFile mockPsiFile(String name, String extension, String path, boolean exists) {

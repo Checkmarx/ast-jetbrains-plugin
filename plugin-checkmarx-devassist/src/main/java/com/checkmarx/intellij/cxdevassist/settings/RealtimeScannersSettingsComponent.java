@@ -4,6 +4,7 @@ import com.checkmarx.intellij.common.commands.TenantSetting;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsSensitiveState;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.settings.SettingsComponent;
@@ -32,6 +33,7 @@ import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.icons.AllIcons;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
@@ -44,6 +46,7 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.ItemEvent;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -77,6 +80,9 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
     private final JBCheckBox iacCheckbox = new JBCheckBox(Bundle.message(Resource.IAC_REALTIME_CHECKBOX));
 
     private final ComboBox<String> containersToolCombo = new ComboBox<>(new String[]{"docker", "podman"});
+
+    private final ComboBox<DevAssistSeverityThreshold> severityThresholdCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
+    private final JBLabel severityThresholdHint = new JBLabel();
 
     private final ComboBox<String> aiAgentCombo = new ComboBox<>(
             Arrays.stream(AiAgent.values()).map(AiAgent::getAgentName).toArray(String[]::new));
@@ -157,6 +163,19 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
                 containersToolCombo.getPreferredSize().height
         ));
         mainPanel.add(containersToolCombo, "wrap, gapleft 15");
+
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.SEVERITY_THRESHOLD_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JSeparator(), "growx, wrap");
+        mainPanel.add(new JBLabel(Bundle.message(Resource.SEVERITY_THRESHOLD_DESCRIPTION)), "wrap, gapleft 15");
+        severityThresholdCombo.setPreferredSize(new Dimension(
+                containersToolCombo.getPreferredSize().width,
+                severityThresholdCombo.getPreferredSize().height
+        ));
+        severityThresholdCombo.addItemListener(e -> updateSeverityThresholdHint());
+        mainPanel.add(severityThresholdCombo, "wrap, gapleft 15");
+        JBLabel severityThresholdIcon = new JBLabel(AllIcons.General.Information);
+        mainPanel.add(severityThresholdIcon, "split 2, gapleft 15");
+        mainPanel.add(severityThresholdHint, "wrap");
 
         // AI Agent Section
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.AI_AGENT_SECTION_TITLE))), "split 2, span, gaptop 10");
@@ -442,6 +461,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
                 || containersCheckbox.isSelected() != state.isContainersRealtime()
                 || iacCheckbox.isSelected() != state.isIacRealtime()
                 || !Objects.equals(containersToolCombo.getSelectedItem(), state.getContainersTool())
+                || getSelectedSeverityThreshold() != DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold())
                 || !Objects.equals(aiAgentToSettingsValue((String) aiAgentCombo.getSelectedItem()),
                         AiAgent.fromSettingsValue(state.getAiAgent()).name());
     }
@@ -465,6 +485,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         state.setIacRealtime(iacSelected);
         String selectedValue = (String) containersToolCombo.getSelectedItem();
         state.setContainersTool(selectedValue);
+        state.setDevAssistSeverityThreshold(getSelectedSeverityThreshold().name());
 
         AiAgent previousAgent = AiAgent.fromSettingsValue(state.getAiAgent());
         AiAgent newAgent = AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
@@ -512,9 +533,27 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         containersCheckbox.setSelected(state.isContainersRealtime());
         iacCheckbox.setSelected(state.isIacRealtime());
         containersToolCombo.setSelectedItem(state.getContainersTool());
+        severityThresholdCombo.setSelectedItem(DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold()));
+        updateSeverityThresholdHint();
         aiAgentCombo.setSelectedItem(aiAgentToLabel(state.getAiAgent()));
 
         updateAssistState();
+    }
+
+    private DevAssistSeverityThreshold getSelectedSeverityThreshold() {
+        Object selected = severityThresholdCombo.getSelectedItem();
+        return selected instanceof DevAssistSeverityThreshold
+                ? (DevAssistSeverityThreshold) selected
+                : DevAssistSeverityThreshold.DEFAULT;
+    }
+
+    private void updateSeverityThresholdHint() {
+        DevAssistSeverityThreshold threshold = getSelectedSeverityThreshold();
+        List<String> labels = threshold.getIncludedLabels();
+        String included = labels.size() == 1
+                ? labels.get(0)
+                : String.join(", ", labels.subList(0, labels.size() - 1)) + " & " + labels.get(labels.size() - 1);
+        severityThresholdHint.setText(Bundle.message(Resource.SEVERITY_THRESHOLD_HINT, threshold.getLabel(), included));
     }
 
     private static String aiAgentToSettingsValue(String label) {
@@ -569,6 +608,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         containersCheckbox.setEnabled(false);
         iacCheckbox.setEnabled(false);
         containersToolCombo.setEnabled(false);
+        severityThresholdCombo.setEnabled(false);
         aiAgentCombo.setEnabled(false);
         if (installMcpLink != null) {
             installMcpLink.setEnabled(false);
@@ -635,6 +675,7 @@ public class RealtimeScannersSettingsComponent implements SettingsComponent, Dis
         containersCheckbox.setEnabled(mcpEnabled);
         iacCheckbox.setEnabled(mcpEnabled);
         containersToolCombo.setEnabled(mcpEnabled);
+        severityThresholdCombo.setEnabled(mcpEnabled);
 
         if (!mcpEnabled) {
             ensureState();

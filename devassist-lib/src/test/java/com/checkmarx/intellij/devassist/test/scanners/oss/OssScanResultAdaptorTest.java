@@ -49,7 +49,7 @@ public class OssScanResultAdaptorTest {
         OssRealtimeScanPackage pkg = mock(OssRealtimeScanPackage.class);
         when(pkg.getPackageName()).thenReturn("mypackage");
         when(pkg.getPackageVersion()).thenReturn("1.2.3");
-        when(pkg.getStatus()).thenReturn("LOW");
+        when(pkg.getStatus()).thenReturn("OK");
         when(pkg.getLocations()).thenReturn(List.of());
         when(pkg.getVulnerabilities()).thenReturn(List.of());
         OssRealtimeResults results = mock(OssRealtimeResults.class);
@@ -60,7 +60,7 @@ public class OssScanResultAdaptorTest {
         ScanIssue issue = issues.get(0);
         assertEquals("mypackage", issue.getTitle());
         assertEquals("1.2.3", issue.getPackageVersion());
-        assertEquals("LOW", issue.getSeverity());
+        assertEquals("OK", issue.getSeverity());
         assertEquals(ScanEngine.OSS, issue.getScanEngine());
         assertTrue(issue.getLocations().isEmpty());
         assertTrue(issue.getVulnerabilities().isEmpty());
@@ -82,7 +82,7 @@ public class OssScanResultAdaptorTest {
         OssRealtimeScanPackage pkg = mock(OssRealtimeScanPackage.class);
         when(pkg.getPackageName()).thenReturn("libA");
         when(pkg.getPackageVersion()).thenReturn("0.0.1");
-        when(pkg.getStatus()).thenReturn("HIGH");
+        when(pkg.getStatus()).thenReturn("CRITICAL");
         when(pkg.getLocations()).thenReturn(List.of(loc));
         when(pkg.getVulnerabilities()).thenReturn(List.of(vul));
         OssRealtimeResults results = mock(OssRealtimeResults.class);
@@ -93,7 +93,7 @@ public class OssScanResultAdaptorTest {
         ScanIssue issue = issues.get(0);
         assertEquals("libA", issue.getTitle());
         assertEquals("0.0.1", issue.getPackageVersion());
-        assertEquals("HIGH", issue.getSeverity());
+        assertEquals("CRITICAL", issue.getSeverity());
         assertEquals(ScanEngine.OSS, issue.getScanEngine());
         assertEquals(1, issue.getLocations().size());
         Location mappedLoc = issue.getLocations().get(0);
@@ -113,13 +113,13 @@ public class OssScanResultAdaptorTest {
         OssRealtimeScanPackage pkg1 = mock(OssRealtimeScanPackage.class);
         when(pkg1.getPackageName()).thenReturn("pkg1");
         when(pkg1.getPackageVersion()).thenReturn("1.0");
-        when(pkg1.getStatus()).thenReturn("LOW");
+        when(pkg1.getStatus()).thenReturn("OK");
         when(pkg1.getLocations()).thenReturn(null); // null lists should be treated as empty
         when(pkg1.getVulnerabilities()).thenReturn(null);
         OssRealtimeScanPackage pkg2 = mock(OssRealtimeScanPackage.class);
         when(pkg2.getPackageName()).thenReturn("pkg2");
         when(pkg2.getPackageVersion()).thenReturn("2.0");
-        when(pkg2.getStatus()).thenReturn("MEDIUM");
+        when(pkg2.getStatus()).thenReturn("Unknown");
         when(pkg2.getLocations()).thenReturn(List.of());
         when(pkg2.getVulnerabilities()).thenReturn(List.of());
         OssRealtimeResults results = mock(OssRealtimeResults.class);
