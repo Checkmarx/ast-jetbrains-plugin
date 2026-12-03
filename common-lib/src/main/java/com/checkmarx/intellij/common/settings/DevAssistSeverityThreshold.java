@@ -16,8 +16,7 @@ public enum DevAssistSeverityThreshold {
     CRITICAL(Constants.CRITICAL_SEVERITY),
     HIGH(Constants.HIGH_SEVERITY),
     MEDIUM(Constants.MEDIUM_SEVERITY),
-    LOW(Constants.LOW_SEVERITY),
-    INFO(Constants.INFO_SEVERITY);
+    LOW(Constants.LOW_SEVERITY);
 
     public static final DevAssistSeverityThreshold DEFAULT = HIGH;
 

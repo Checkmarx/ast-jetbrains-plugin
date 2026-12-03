@@ -604,8 +604,8 @@ class AscaScannerServiceTest {
     @Test
     @DisplayName("full scan for ignored entries runs without the severity threshold")
     void scan_fullScanRunsWithoutSeverityThreshold() throws Exception {
-        CxWrapper wrapper = scanWithSeverityThreshold("INFO", true);
-        verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), eq("info"));
+        CxWrapper wrapper = scanWithSeverityThreshold("LOW", true);
+        verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), eq("low"));
         verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), isNull());
     }
 }

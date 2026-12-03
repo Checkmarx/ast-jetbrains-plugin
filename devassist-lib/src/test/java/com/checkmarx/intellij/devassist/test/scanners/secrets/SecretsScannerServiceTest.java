@@ -266,8 +266,8 @@ public class SecretsScannerServiceTest {
     @Test
     @DisplayName("scan: passes the configured severity threshold in lowercase")
     void testScan_passesConfiguredSeverityThreshold() throws Exception {
-        CxWrapper wrapper = scanWithSeverityThreshold("INFO", false);
-        verify(wrapper).secretsRealtimeScan(anyString(), eq(IGNORE_FILE), eq("info"));
+        CxWrapper wrapper = scanWithSeverityThreshold("LOW", false);
+        verify(wrapper).secretsRealtimeScan(anyString(), eq(IGNORE_FILE), eq("low"));
     }
 
     @Test

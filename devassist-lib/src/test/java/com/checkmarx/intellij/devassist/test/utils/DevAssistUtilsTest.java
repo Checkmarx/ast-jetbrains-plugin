@@ -782,8 +782,10 @@ public class DevAssistUtilsTest {
 
             when(state.getDevAssistSeverityThreshold()).thenReturn("CRITICAL");
             assertEquals("critical", DevAssistUtils.getSeverityThreshold());
-            when(state.getDevAssistSeverityThreshold()).thenReturn("Info");
-            assertEquals("info", DevAssistUtils.getSeverityThreshold());
+            when(state.getDevAssistSeverityThreshold()).thenReturn("Low");
+            assertEquals("low", DevAssistUtils.getSeverityThreshold());
+            when(state.getDevAssistSeverityThreshold()).thenReturn("INFO");
+            assertEquals("high", DevAssistUtils.getSeverityThreshold());
 
             when(state.getDevAssistSeverityThreshold()).thenReturn(null);
             assertEquals("high", DevAssistUtils.getSeverityThreshold());

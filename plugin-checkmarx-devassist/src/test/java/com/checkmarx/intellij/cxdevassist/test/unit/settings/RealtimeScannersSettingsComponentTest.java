@@ -978,7 +978,7 @@ class RealtimeScannersSettingsComponentTest {
         when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
         when(mockState.getContainersTool()).thenReturn("docker");
         ComboBox<DevAssistSeverityThreshold> combo = getField(component, "severityThresholdCombo");
-        combo.setSelectedItem(DevAssistSeverityThreshold.INFO);
+        combo.setSelectedItem(DevAssistSeverityThreshold.LOW);
         Application mockApp = mockApplicationRunningPooledThreadInline();
 
         try (MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
@@ -986,7 +986,7 @@ class RealtimeScannersSettingsComponentTest {
             component.apply();
         }
 
-        verify(mockState).setDevAssistSeverityThreshold("INFO");
+        verify(mockState).setDevAssistSeverityThreshold("LOW");
     }
 
     @Test

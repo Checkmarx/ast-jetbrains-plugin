@@ -113,12 +113,11 @@ class IgnoreManagerTest {
         IgnoreEntry high = entryWithSeverity("HIGH");
         IgnoreEntry medium = entryWithSeverity("Medium");
         IgnoreEntry low = entryWithSeverity("low");
-        IgnoreEntry info = entryWithSeverity("Info");
         IgnoreEntry malicious = entryWithSeverity("Malicious");
         IgnoreEntry noSeverity = entryWithSeverity(null);
         IgnoreEntry unknown = entryWithSeverity("Unknown");
         when(ignoreFileManager.getAllIgnoreEntries())
-                .thenReturn(List.of(critical, high, medium, low, info, malicious, noSeverity, unknown));
+                .thenReturn(List.of(critical, high, medium, low, malicious, noSeverity, unknown));
         GlobalSettingsState state = mock(GlobalSettingsState.class);
 
         try (MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class)) {
@@ -127,8 +126,8 @@ class IgnoreManagerTest {
             when(state.getDevAssistSeverityThreshold()).thenReturn("HIGH");
             assertEquals(List.of(critical, high, malicious, noSeverity, unknown), ignoreManager.getVisibleIgnoredEntries());
 
-            when(state.getDevAssistSeverityThreshold()).thenReturn("INFO");
-            assertEquals(List.of(critical, high, medium, low, info, malicious, noSeverity, unknown),
+            when(state.getDevAssistSeverityThreshold()).thenReturn("LOW");
+            assertEquals(List.of(critical, high, medium, low, malicious, noSeverity, unknown),
                     ignoreManager.getVisibleIgnoredEntries());
         }
         verify(ignoreFileManager, never()).saveIgnoreDataToDisk();

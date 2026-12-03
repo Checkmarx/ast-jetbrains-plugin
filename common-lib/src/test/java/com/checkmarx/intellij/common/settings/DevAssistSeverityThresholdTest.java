@@ -21,7 +21,6 @@ class DevAssistSeverityThresholdTest {
         assertEquals(DevAssistSeverityThreshold.HIGH, DevAssistSeverityThreshold.fromValue("high"));
         assertEquals(DevAssistSeverityThreshold.MEDIUM, DevAssistSeverityThreshold.fromValue(" Medium "));
         assertEquals(DevAssistSeverityThreshold.LOW, DevAssistSeverityThreshold.fromValue("Low"));
-        assertEquals(DevAssistSeverityThreshold.INFO, DevAssistSeverityThreshold.fromValue("info"));
     }
 
     @Test
@@ -31,6 +30,7 @@ class DevAssistSeverityThresholdTest {
         assertEquals(DevAssistSeverityThreshold.HIGH, DevAssistSeverityThreshold.fromValue("   "));
         assertEquals(DevAssistSeverityThreshold.HIGH, DevAssistSeverityThreshold.fromValue("critical,high"));
         assertEquals(DevAssistSeverityThreshold.HIGH, DevAssistSeverityThreshold.fromValue("Malicious"));
+        assertEquals(DevAssistSeverityThreshold.HIGH, DevAssistSeverityThreshold.fromValue("Info"));
     }
 
     @Test
@@ -39,14 +39,13 @@ class DevAssistSeverityThresholdTest {
         assertEquals("high", DevAssistSeverityThreshold.HIGH.getCliValue());
         assertEquals("medium", DevAssistSeverityThreshold.MEDIUM.getCliValue());
         assertEquals("low", DevAssistSeverityThreshold.LOW.getCliValue());
-        assertEquals("info", DevAssistSeverityThreshold.INFO.getCliValue());
     }
 
     @Test
     void getIncludedLabels_listsThisLevelAndAbove() {
         assertEquals(List.of("Critical"), DevAssistSeverityThreshold.CRITICAL.getIncludedLabels());
         assertEquals(List.of("Critical", "High"), DevAssistSeverityThreshold.HIGH.getIncludedLabels());
-        assertEquals(List.of("Critical", "High", "Medium", "Low", "Info"), DevAssistSeverityThreshold.INFO.getIncludedLabels());
+        assertEquals(List.of("Critical", "High", "Medium", "Low"), DevAssistSeverityThreshold.LOW.getIncludedLabels());
     }
 
     @Test
@@ -56,7 +55,7 @@ class DevAssistSeverityThresholdTest {
         assertFalse(DevAssistSeverityThreshold.HIGH.includes("Medium"));
         assertFalse(DevAssistSeverityThreshold.HIGH.includes(" low "));
         assertFalse(DevAssistSeverityThreshold.CRITICAL.includes("High"));
-        assertTrue(DevAssistSeverityThreshold.INFO.includes("Info"));
+        assertTrue(DevAssistSeverityThreshold.LOW.includes("Low"));
     }
 
     @Test

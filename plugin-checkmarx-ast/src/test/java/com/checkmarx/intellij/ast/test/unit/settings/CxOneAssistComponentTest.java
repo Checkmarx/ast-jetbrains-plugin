@@ -2001,7 +2001,7 @@ class CxOneAssistComponentTest {
     void reset_WhenSeverityThresholdMissing_SelectsHigh() throws Exception {
         when(mockState.getDevAssistSeverityThreshold()).thenReturn(null);
         when(mockState.getContainersTool()).thenReturn("docker");
-        severityCombo().setSelectedItem(DevAssistSeverityThreshold.INFO);
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.LOW);
         setField(component, "mainPanel", new JPanel());
         Application mockApp = mockApplicationRunningPooledThreadInline();
 
