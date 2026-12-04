@@ -12,6 +12,7 @@ import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationType;
 import com.intellij.notification.Notifications;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.diagnostic.Logger;
@@ -36,6 +37,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.Map;
@@ -169,11 +173,13 @@ public class McpEditorDocumentSyncTest extends LocalBasePlatformTest {
     @DisplayName("Platform behavior: a write made only on disk is undone by the next save of the unsaved document")
     public void diskOnlyWrite_IsUndoneBySaveAll() throws Exception {
         openWithUnsavedChanges(config("64342", true), config("64343", true));
+        watchWarningsAndAnswerConflicts(false); // the conflict this write causes is answered within the test
 
         Files.writeString(copilot, config("64342", false)); // what logout did before the fix
         saveAllLikeTheIde();
 
         Assertions.assertTrue(serversOnDisk().containsKey(KEY), "the stale document brought the Token Based entry back");
+        Assertions.assertTrue(seen.stream().allMatch("Keep Memory Changes"::equals), seen.toString());
     }
 
     @Test
@@ -289,9 +295,11 @@ public class McpEditorDocumentSyncTest extends LocalBasePlatformTest {
     public void logout_InvalidUnsavedText_RemovesDiskTokenAndKeepsEdits() throws Exception {
         String unsaved = config("64343", true).replace("http://", "http\\://");
         openWithUnsavedChanges(config("64342", true), unsaved);
+        watchWarningsAndAnswerConflicts(false); // IntelliJ's conflict prompt is answered within the test
 
-        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        logoutAndLetTheIdeCatchUp();
 
+        Assertions.assertTrue(seen.stream().allMatch(e -> e.equals("warning") || e.equals("Keep Memory Changes")), seen.toString());
         Assertions.assertFalse(serversOnDisk().containsKey(KEY));
         Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL));
         assertIdeEntryOnPort("64342");
@@ -377,21 +385,74 @@ public class McpEditorDocumentSyncTest extends LocalBasePlatformTest {
     }
 
     @Test
-    @DisplayName("Invalid unsaved text holding the token: the warning's Discard keeps it off disk after a later save")
+    @DisplayName("Invalid unsaved text holding the token: the warning's Discard, before IntelliJ's conflict prompt, keeps it off disk after a later save")
     public void logout_InvalidUnsavedTextWithToken_DiscardFromTheWarningKeepsItOffDisk() throws Exception {
         openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
         watchWarningsAndAnswerConflicts(false);
 
-        AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
-        assertOneCredentialWarning();
-        clickDiscard(0);
+        // The UI thread is held from before the logout until the click: IntelliJ's refresh of the written
+        // file and its conflict prompt need the UI thread, so neither can come before the click. The
+        // logout itself runs on this thread, where the test's static mocks apply.
+        CountDownLatch uiHeld = new CountDownLatch(1);
+        CountDownLatch loggedOut = new CountDownLatch(1);
+        CompletableFuture<List<String>> clicked = new CompletableFuture<>();
+        ApplicationManager.getApplication().invokeLater(() -> {
+            uiHeld.countDown();
+            try {
+                Assertions.assertTrue(loggedOut.await(60, TimeUnit.SECONDS), "logout finished");
+                clicked.complete(snapshotAndClickDiscard(0));
+            } catch (Throwable t) {
+                clicked.completeExceptionally(t);
+            }
+        }, ModalityState.defaultModalityState());
+        try {
+            Assertions.assertTrue(uiHeld.await(60, TimeUnit.SECONDS), "the UI thread is held");
+            AiAgent.logoutFromAllAgentsInBackground(Mockito.mock(Logger.class), "on logout", Runnable::run).join();
+        } finally {
+            loggedOut.countDown();
+        }
+        List<String> beforeDiscard = clicked.get(90, TimeUnit.SECONDS);
 
+        Assertions.assertEquals(List.of("warning"), beforeDiscard, "clicked before IntelliJ asked about the conflict");
+        checkTheCleanupAfterDiscard(beforeDiscard);
+    }
+
+    @Test
+    @DisplayName("Invalid unsaved text holding the token: Discard after IntelliJ's conflict prompt keeps it off disk after a later save")
+    public void logout_InvalidUnsavedTextWithToken_DiscardAfterTheConflictPromptKeepsItOffDisk() throws Exception {
+        openWithUnsavedChanges(config("64342", true), invalidUnsaved(true));
+        watchWarningsAndAnswerConflicts(false);
+
+        logoutAndLetTheIdeCatchUp(); // IntelliJ notices the write first; Keep Memory Changes keeps the edits
+        List<String> beforeDiscard = EdtTestUtil.runInEdtAndGet(() -> snapshotAndClickDiscard(0));
+
+        Assertions.assertEquals("warning", beforeDiscard.get(0), "the warning comes first");
+        Assertions.assertTrue(beforeDiscard.size() > 1, "IntelliJ asked about the conflict");
+        Assertions.assertTrue(beforeDiscard.subList(1, beforeDiscard.size()).stream().allMatch("Keep Memory Changes"::equals),
+                beforeDiscard.toString());
+        checkTheCleanupAfterDiscard(beforeDiscard);
+    }
+
+    /**
+     * On the UI thread: what was seen so far, then warning {@code index}'s Discard Unsaved Changes, as a
+     * click does. Nothing else can run on the UI thread in between.
+     */
+    private List<String> snapshotAndClickDiscard(int index) {
+        Assertions.assertEquals(1, warnings.size(), "one visible warning");
+        List<String> beforeDiscard = List.copyOf(seen);
+        Notification warning = warnings.get(index);
+        Notification.fire(warning, warning.getActions().get(0), null);
+        return beforeDiscard;
+    }
+
+    /** After Discard and a later save: the token stays gone and nothing conflicts any more. */
+    private void checkTheCleanupAfterDiscard(List<String> beforeDiscard) throws Exception {
         Assertions.assertFalse(document.getText().contains(CREDENTIAL), "the token is gone from the editor");
         Assertions.assertTrue(warnings.get(0).isExpired(), "the warning is dismissed once the cleanup happened");
         Assertions.assertEquals(1, warnings.size(), "no further warning");
         saveAllLikeTheIde();
 
-        Assertions.assertEquals(List.of("warning"), seen, "nothing left to conflict with");
+        Assertions.assertEquals(beforeDiscard, seen, "nothing left to conflict with after Discard");
         assertDocumentMatchesDisk();
         Assertions.assertFalse(Files.readString(copilot).contains(CREDENTIAL), "a later save can't bring it back");
         assertIdeEntryOnPort("64342");
