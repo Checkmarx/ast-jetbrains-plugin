@@ -249,6 +249,7 @@ public class GlobalSettingsComponent implements SettingsComponent {
             state.setContainersRealtime(SETTINGS_STATE.isContainersRealtime());
             state.setIacRealtime(SETTINGS_STATE.isIacRealtime());
             state.setContainersTool(SETTINGS_STATE.getContainersTool());
+            state.setDevAssistSeverityThreshold(SETTINGS_STATE.getDevAssistSeverityThreshold());
             state.setAiAgent(SETTINGS_STATE.getAiAgent());
             state.setAiAgentChosenBeforeLogin(SETTINGS_STATE.isAiAgentChosenBeforeLogin());
             state.setMcpAuthMode(SETTINGS_STATE.getMcpAuthMode());

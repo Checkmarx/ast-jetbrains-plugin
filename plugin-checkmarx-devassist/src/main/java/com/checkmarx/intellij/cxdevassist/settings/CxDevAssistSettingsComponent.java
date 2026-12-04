@@ -195,6 +195,7 @@ public class CxDevAssistSettingsComponent implements SettingsComponent {
             state.setContainersRealtime(globalSettingsState.isContainersRealtime());
             state.setIacRealtime(globalSettingsState.isIacRealtime());
             state.setContainersTool(globalSettingsState.getContainersTool());
+            state.setDevAssistSeverityThreshold(globalSettingsState.getDevAssistSeverityThreshold());
             state.setAiAgent(globalSettingsState.getAiAgent());
             state.setAiAgentChosenBeforeLogin(globalSettingsState.isAiAgentChosenBeforeLogin());
             state.setMcpAuthMode(globalSettingsState.getMcpAuthMode());
