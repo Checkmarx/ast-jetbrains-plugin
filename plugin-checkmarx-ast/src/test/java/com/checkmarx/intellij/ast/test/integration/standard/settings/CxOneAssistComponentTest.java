@@ -284,6 +284,36 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
         comp.dispose();
     }
 
+    @Test
+    public void ossHeadingStaysBelowAscaCheckboxWhenStatusVisibilityChanges() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(false);
+        state.setMcpAuthMode("OAUTH");
+
+        com.intellij.testFramework.EdtTestUtil.runInEdtAndWait(() -> {
+            CxOneAssistComponent comp = new CxOneAssistComponent();
+            try {
+                JPanel panel = comp.getMainPanel();
+                JComponent ascaCheckbox = (JComponent) field(comp, "ascaCheckbox");
+                JLabel ascaStatus = (JLabel) field(comp, "ascaInstallationMsg");
+                JComponent ossHeading = (JComponent) field(comp, "ossTitle");
+                ascaStatus.setText("ASCA started");
+
+                for (boolean statusVisible : new boolean[]{false, true, false}) {
+                    ascaStatus.setVisible(statusVisible);
+                    panel.invalidate();
+                    panel.setSize(1000, panel.getPreferredSize().height);
+                    panel.doLayout();
+                    Assertions.assertTrue(ascaCheckbox.getHeight() > 0, "ASCA checkbox was laid out");
+                    Assertions.assertTrue(ossHeading.getY() >= ascaCheckbox.getY() + ascaCheckbox.getHeight(),
+                            "OSS heading stays on a separate row with the ASCA status visible=" + statusVisible);
+                }
+            } finally {
+                comp.dispose();
+            }
+        });
+    }
+
     private static void assertScannerControls(CxOneAssistComponent comp, boolean enabled) throws Exception {
         for (String name : java.util.List.of("ascaCheckbox", "ossCheckbox", "secretsCheckbox",
                 "containersCheckbox", "iacCheckbox", "containersToolCombo")) {

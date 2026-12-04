@@ -237,7 +237,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mainPanel.add(new JSeparator(), "growx, wrap");
         mainPanel.add(ascaCheckbox, "split 2, gapleft 15");
         ascaInstallationMsg.setVisible(false);
-        mainPanel.add(ascaInstallationMsg, "hidemode 3, gapleft 5, wrap, gapbottom 10");
+        mainPanel.add(ascaInstallationMsg, "hidemode 2, gapleft 5, wrap, gapbottom 10");
 
         mainPanel.add(ossTitle, "split 2, span");
         mainPanel.add(new JSeparator(), "growx, wrap");
