@@ -4,6 +4,7 @@ import com.checkmarx.intellij.devassist.configuration.GlobalScannerController;
 import com.checkmarx.intellij.devassist.configuration.ScannerLifeCycleManager;
 import com.checkmarx.intellij.devassist.inspection.DevAssistInspectionMgr;
 import com.checkmarx.intellij.devassist.inspection.DevAssistScanStateHolder;
+import com.checkmarx.intellij.devassist.inspection.OpenFilesRescanner;
 import com.checkmarx.intellij.devassist.registry.ScannerRegistry;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
@@ -169,7 +170,8 @@ class ScannerLifeCycleManagerTest {
         DaemonCodeAnalyzer daemon = mock(DaemonCodeAnalyzer.class);
 
         try (MockedStatic<ApplicationManager> appMgr = mockStatic(ApplicationManager.class);
-             MockedStatic<DaemonCodeAnalyzer> daemonStatic = mockStatic(DaemonCodeAnalyzer.class)) {
+             MockedStatic<DaemonCodeAnalyzer> daemonStatic = mockStatic(DaemonCodeAnalyzer.class);
+             MockedStatic<OpenFilesRescanner> openFiles = mockStatic(OpenFilesRescanner.class)) {
             appMgr.when(ApplicationManager::getApplication).thenReturn(app);
             doAnswer(inv -> {
                 ((Runnable) inv.getArgument(0)).run();
@@ -188,6 +190,35 @@ class ScannerLifeCycleManagerTest {
             verify(mockRegistry, never()).registerScanner(ScanEngine.ASCA.name());
             assertNull(scanStateHolder.getTimeStamp("/project/package.json"));
             verify(daemon).restart();
+            openFiles.verify(() -> OpenFilesRescanner.scheduleBackgroundTabs(mockProject));
+        }
+    }
+
+    @Test
+    void updateFromGlobal_scannerNewlyRegistered_rescansBackgroundTabs() {
+        for (ScanEngine engine : ScanEngine.values()) {
+            when(mockController.isScannerGloballyEnabled(engine)).thenReturn(engine == ScanEngine.SECRETS);
+        }
+        when(mockController.isRegistered(mockProject, ScanEngine.SECRETS)).thenReturn(false, true);
+
+        try (MockedConstruction<DevAssistInspectionMgr> ignored = mockConstruction(DevAssistInspectionMgr.class);
+             MockedStatic<OpenFilesRescanner> openFiles = mockStatic(OpenFilesRescanner.class)) {
+            manager.updateFromGlobal(mockController, false);
+
+            openFiles.verify(() -> OpenFilesRescanner.scheduleBackgroundTabs(mockProject));
+        }
+    }
+
+    @Test
+    void updateFromGlobal_scannerAlreadyRegistered_doesNotRescanBackgroundTabs() {
+        when(mockController.isScannerGloballyEnabled(any(ScanEngine.class))).thenReturn(true);
+        when(mockController.isRegistered(any(Project.class), any(ScanEngine.class))).thenReturn(true);
+
+        try (MockedConstruction<DevAssistInspectionMgr> ignored = mockConstruction(DevAssistInspectionMgr.class);
+             MockedStatic<OpenFilesRescanner> openFiles = mockStatic(OpenFilesRescanner.class)) {
+            manager.updateFromGlobal(mockController, false);
+
+            openFiles.verifyNoInteractions();
         }
     }
 

@@ -198,7 +198,7 @@ public class DevAssistInspection extends LocalInspectionTool {
      * By combining the modification information from the PSI (), in-memory content (), and the physical file ()
      * to produce a single "composite" value representing all possible sources of file changes. `file``document``virtualFile`
      */
-    private Long getCompositeTimeStamp(PsiFile file, VirtualFile virtualFile, Document document) {
+    static Long getCompositeTimeStamp(PsiFile file, VirtualFile virtualFile, Document document) {
         // Build a composite stamp that reflects PSI, Document, and VFS changes
         return file.getModificationStamp() ^ document.getModificationStamp() ^ virtualFile.getTimeStamp();
     }

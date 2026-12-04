@@ -1143,6 +1143,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         containersCheckbox.setEnabled(enabled);
         iacCheckbox.setEnabled(enabled);
         containersToolCombo.setEnabled(enabled);
+        severityThresholdCombo.setEnabled(enabled);
     }
 
     private void disableAssistUI(String message, Color color, boolean keepVisible) {

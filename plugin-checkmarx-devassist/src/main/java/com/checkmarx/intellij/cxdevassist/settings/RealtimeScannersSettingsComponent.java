@@ -22,6 +22,6 @@ public class RealtimeScannersSettingsComponent extends AssistSettingsComponent {
 
     @Override
     protected String popupTitle() {
-        return CxDevAssistConstants.CXONE_ASSIST_PLUGIN_NAME;
+        return CxDevAssistConstants.PLUGIN_NAME;
     }
 }

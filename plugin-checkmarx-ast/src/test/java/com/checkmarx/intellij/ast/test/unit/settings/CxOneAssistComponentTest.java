@@ -5,6 +5,7 @@ import com.checkmarx.intellij.ast.settings.CxOneAssistComponent;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsSensitiveState;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.settings.SettingsListener;
@@ -157,6 +158,10 @@ class CxOneAssistComponentTest {
         setField(component, "containersCheckbox", new JBCheckBox());
         setField(component, "iacCheckbox", new JBCheckBox());
         setField(component, "containersToolCombo", mockCombo("docker"));
+        ComboBox<DevAssistSeverityThreshold> severityCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
+        severityCombo.setSelectedItem(DevAssistSeverityThreshold.HIGH);
+        setField(component, "severityThresholdCombo", severityCombo);
+        setField(component, "severityThresholdHint", new JBLabel());
         setField(component, "aiAgentCombo", mockCombo("GitHub Copilot"));
         setField(component, "mcpAuthModeCombo", mockAuthModeCombo(0)); // index 0 = OAuth (default)
         setField(component, "mcpAuthModeHint", new JBLabel());
@@ -3512,5 +3517,83 @@ class CxOneAssistComponentTest {
         verify(log).warn(contains("Could not remove the JetBrains AI Assistant MCP entry"), eq(cleanupError));
         assertEquals("", status.getText(), "no status on the closed page");
         assertNull(getField(component, "mcpClearTimer"), "no timer started");
+    }
+
+    // ===== severity threshold =====
+
+    @SuppressWarnings("unchecked")
+    private ComboBox<DevAssistSeverityThreshold> severityCombo() throws Exception {
+        return (ComboBox<DevAssistSeverityThreshold>) getField(component, "severityThresholdCombo");
+    }
+
+    @Test
+    void isModified_WhenSeverityThresholdDiffersFromState_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.MEDIUM);
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            assertTrue(component.isModified());
+        }
+    }
+
+    @Test
+    void apply_PersistsSelectedSeverityThresholdName() throws Exception {
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.LOW);
+
+        Application mockApp = mock(Application.class);
+        MessageBus mockBus = mock(MessageBus.class);
+        when(mockApp.getMessageBus()).thenReturn(mockBus);
+        when(mockBus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.apply();
+        }
+
+        verify(mockState).setDevAssistSeverityThreshold("LOW");
+    }
+
+    private void resetWithSeverityInState(String stored) throws Exception {
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn(stored);
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.isOneAssistLicenseEnabled()).thenReturn(true);
+        when(mockState.isMcpStatusChecked()).thenReturn(true);
+        when(mockState.isMcpEnabled()).thenReturn(true);
+        injectPanelAndLink();
+
+        Application mockApp = mock(Application.class);
+        MessageBus mockBus = mock(MessageBus.class);
+        when(mockApp.getMessageBus()).thenReturn(mockBus);
+        when(mockBus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.reset();
+        }
+    }
+
+    @Test
+    void reset_SelectsSeverityThresholdFromStateAndShowsIncludedSeverities() throws Exception {
+        resetWithSeverityInState("MEDIUM");
+
+        assertEquals(DevAssistSeverityThreshold.MEDIUM, severityCombo().getSelectedItem());
+        String hint = ((JBLabel) getField(component, "severityThresholdHint")).getText();
+        assertTrue(hint.contains("Critical, High &amp; Medium") || hint.contains("Critical, High & Medium"), hint);
+    }
+
+    @Test
+    void reset_WhenSeverityThresholdMissing_SelectsHigh() throws Exception {
+        severityCombo().setSelectedItem(DevAssistSeverityThreshold.LOW);
+
+        resetWithSeverityInState(null);
+
+        assertEquals(DevAssistSeverityThreshold.HIGH, severityCombo().getSelectedItem());
     }
 }

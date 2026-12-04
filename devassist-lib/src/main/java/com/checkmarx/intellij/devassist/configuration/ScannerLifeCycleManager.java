@@ -3,6 +3,7 @@ package com.checkmarx.intellij.devassist.configuration;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.inspection.DevAssistInspectionMgr;
 import com.checkmarx.intellij.devassist.inspection.DevAssistScanStateHolder;
+import com.checkmarx.intellij.devassist.inspection.OpenFilesRescanner;
 import com.checkmarx.intellij.devassist.registry.ScannerRegistry;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
@@ -69,11 +70,14 @@ public final class ScannerLifeCycleManager implements Disposable {
                 scanStateHolder.clear();
             }
         }
+        boolean scannerNewlyStarted = false;
         for (ScanEngine type : ScanEngine.values()) {
             boolean isEnabled = controller.isScannerGloballyEnabled(type);
             if (isEnabled) {
                 if (forceRestart) stop(type);
+                boolean wasRegistered = controller.isRegistered(project, type);
                 start(type);
+                scannerNewlyStarted |= !wasRegistered && controller.isRegistered(project, type);
             } else {
                 stop(type);
             }
@@ -82,6 +86,9 @@ public final class ScannerLifeCycleManager implements Disposable {
             restartDaemon();
         } else {
             startInspection();
+        }
+        if (forceRestart || scannerNewlyStarted) {
+            OpenFilesRescanner.scheduleBackgroundTabs(project);
         }
     }
 
