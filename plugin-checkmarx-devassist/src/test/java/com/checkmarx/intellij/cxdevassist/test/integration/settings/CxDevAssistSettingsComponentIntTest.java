@@ -8,6 +8,11 @@ import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.cxdevassist.settings.CxDevAssistSettingsComponent;
 import com.checkmarx.intellij.cxdevassist.test.integration.LocalBasePlatformTest;
 import com.checkmarx.intellij.cxdevassist.ui.CxDevAssistWelcomeDialog;
+import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.aiagents.McpHandoff;
+import com.checkmarx.intellij.devassist.aiagents.McpSwitchResult;
+import com.checkmarx.intellij.devassist.aiagents.McpWriteOutcome;
+import com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -388,30 +393,38 @@ public class CxDevAssistSettingsComponentIntTest extends LocalBasePlatformTest {
 
     // ===== shouldShowAssistLink / updateAssistLinkVisibility =====
 
-    @Test
-    public void updateAssistLinkVisibility_whenAuthenticated_withLicense_showsLink() throws Exception {
-        GlobalSettingsState state = GlobalSettingsState.getInstance();
-        state.setAuthenticated(true);
-        state.setDevAssistLicenseEnabled(true);
-
+    /** Parent link and Settings tree must agree: the provider offers the page exactly when the link shows. */
+    private void assertLinkAndProviderShowRealtimeScanners(boolean expected) throws Exception {
         CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
-
-        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("updateAssistLinkVisibility");
-        m.setAccessible(true);
-        Assertions.assertDoesNotThrow(() -> m.invoke(comp));
+        Method update = CxDevAssistSettingsComponent.class.getDeclaredMethod("updateAssistLinkVisibility");
+        update.setAccessible(true);
+        update.invoke(comp);
+        java.lang.reflect.Field link = CxDevAssistSettingsComponent.class.getDeclaredField("assistLink");
+        link.setAccessible(true);
+        Assertions.assertEquals(expected, ((javax.swing.JComponent) link.get(comp)).isVisible(), "parent link");
+        Assertions.assertEquals(expected,
+                new com.checkmarx.intellij.cxdevassist.settings.RealtimeScannersSettingsConfigurableProvider().canCreateConfigurable(),
+                "Settings tree provider");
     }
 
     @Test
-    public void updateAssistLinkVisibility_whenNotAuthenticated_hidesLink() throws Exception {
+    public void realtimeScannersPage_signedOut_offeredByLinkAndSettingsTree() throws Exception {
         GlobalSettingsState state = GlobalSettingsState.getInstance();
         state.setAuthenticated(false);
         state.setDevAssistLicenseEnabled(false);
+        state.setOneAssistLicenseEnabled(false);
+        assertLinkAndProviderShowRealtimeScanners(true);
+    }
 
-        CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
-
-        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("updateAssistLinkVisibility");
-        m.setAccessible(true);
-        Assertions.assertDoesNotThrow(() -> m.invoke(comp));
+    @Test
+    public void realtimeScannersPage_signedIn_followsTheLicenseCheck() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(true);
+        state.setOneAssistLicenseEnabled(false);
+        state.setDevAssistLicenseEnabled(true);
+        assertLinkAndProviderShowRealtimeScanners(true);
+        state.setDevAssistLicenseEnabled(false);
+        assertLinkAndProviderShowRealtimeScanners(false);
     }
 
     // ===== setLogoutState() — exercises logout UI flow =====
@@ -464,17 +477,6 @@ public class CxDevAssistSettingsComponentIntTest extends LocalBasePlatformTest {
         CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
         Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("notifyLogout");
         m.setAccessible(true);
-        Assertions.assertDoesNotThrow(() -> m.invoke(comp));
-    }
-
-    // ===== closeSettingsDialog() =====
-
-    @Test
-    public void closeSettingsDialog_doesNotThrow_whenNoAncestor() throws Exception {
-        CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
-        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("closeSettingsDialog");
-        m.setAccessible(true);
-        // mainPanel has no window ancestor in test → SwingUtilities.getWindowAncestor returns null
         Assertions.assertDoesNotThrow(() -> m.invoke(comp));
     }
 
@@ -728,48 +730,137 @@ public class CxDevAssistSettingsComponentIntTest extends LocalBasePlatformTest {
         }
     }
 
-    // ===== installMcpAsync() — mocked McpSettingsInjector to cover all 3 result branches =====
+    // ===== Sign-in keeps its order of steps; the shared MCP helper only schedules the install =====
 
     @Test
-    public void installMcpAsync_withInstallError_logsWarning() throws Exception {
-        CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
-        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("installMcpAsync", String.class);
-        m.setAccessible(true);
+    public void completeAuthenticationSetup_schedulesMcpAfterSavingAndScannerStep_beforeWelcomeDialog() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setMcpStatusChecked(false);   // first time: the scanner step enables the scanners
+        state.setMcpEnabled(false);
+        state.setUserPreferencesSet(false);
+        state.setAscaRealtime(false);
+        state.setOssRealtime(false);
+        state.setSecretDetectionRealtime(false);
+        state.setContainersRealtime(false);
+        state.setIacRealtime(false);
 
-        try (MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class)) {
-            mcpMock.when(() -> McpSettingsInjector.installForCopilot(anyString()))
-                    .thenThrow(new RuntimeException("install failed"));
-            // The exception is caught inside the supplyAsync, result is the Exception object
-            Assertions.assertDoesNotThrow(() -> m.invoke(comp, "credential"));
-            // Allow brief time for async to complete (it's very fast in test env)
-            Thread.sleep(100);
+        CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
+        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("completeAuthenticationSetup", String.class);
+        m.setAccessible(true);
+        java.util.List<String> atScheduling = new java.util.ArrayList<>();
+        com.checkmarx.intellij.devassist.aiagents.AiAgentResolution resolution =
+                mock(com.checkmarx.intellij.devassist.aiagents.AiAgentResolution.class);
+
+        try (MockedStatic<TenantSetting> tenantMock = mockStatic(TenantSetting.class);
+             MockedStatic<com.checkmarx.intellij.devassist.aiagents.McpSignInSetup> signIn =
+                     mockStatic(com.checkmarx.intellij.devassist.aiagents.McpSignInSetup.class);
+             MockedConstruction<CxDevAssistWelcomeDialog> dlgMock = mockConstruction(CxDevAssistWelcomeDialog.class)) {
+            tenantMock.when(() -> TenantSetting.isAiMcpServerEnabled(any(), any())).thenReturn(true);
+            signIn.when(() -> com.checkmarx.intellij.devassist.aiagents.McpSignInSetup.resolveAndInstall(
+                            any(), eq(state), eq("test-api-key"), anyLong(), any()))
+                    .thenAnswer(inv -> {
+                        GlobalSettingsState s = GlobalSettingsState.getInstance();
+                        atScheduling.add("MCP status saved=" + (s.isMcpStatusChecked() && s.isMcpEnabled()));
+                        atScheduling.add("scanner step done=" + s.isAscaRealtime());
+                        atScheduling.add("welcome dialogs=" + dlgMock.constructed().size());
+                        return resolution;
+                    });
+
+            m.invoke(comp, "test-api-key");
+
+            Assertions.assertEquals(java.util.List.of("MCP status saved=true", "scanner step done=true", "welcome dialogs=0"),
+                    atScheduling, "settings saved and the scanner step ran before scheduling; the welcome dialog came after");
+            Assertions.assertEquals(1, dlgMock.constructed().size());
         }
     }
 
     @Test
-    public void installMcpAsync_withChangedResult_showsConfigSavedNotification() throws Exception {
-        CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
-        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("installMcpAsync", String.class);
-        m.setAccessible(true);
+    public void completeAuthenticationSetup_supersededInstall_showsNoNotification_aChangedOneDoes() throws Exception {
+        for (McpWriteOutcome outcome : new McpWriteOutcome[]{McpWriteOutcome.SUPERSEDED, McpWriteOutcome.CHANGED}) {
+            GlobalSettingsState state = GlobalSettingsState.getInstance();
+            state.setMcpStatusChecked(true);
+            state.setMcpEnabled(true);
+            state.setUserPreferencesSet(true);
+            CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
+            Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("completeAuthenticationSetup", String.class);
+            m.setAccessible(true);
+            McpSwitchResult result = switchResult(outcome);
+            com.checkmarx.intellij.devassist.aiagents.AiAgentResolution resolution =
+                    mock(com.checkmarx.intellij.devassist.aiagents.AiAgentResolution.class);
 
-        try (MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class)) {
-            mcpMock.when(() -> McpSettingsInjector.installForCopilot(anyString())).thenReturn(true);
-            Assertions.assertDoesNotThrow(() -> m.invoke(comp, "credential"));
-            Thread.sleep(100);
+            // The MCP notifications the sign-in shows, as the IDE receives them
+            java.util.List<String> shown = new java.util.concurrent.CopyOnWriteArrayList<>();
+            com.intellij.openapi.Disposable listening = com.intellij.openapi.util.Disposer.newDisposable();
+            com.intellij.openapi.application.ApplicationManager.getApplication().getMessageBus().connect(listening)
+                    .subscribe(com.intellij.notification.Notifications.TOPIC, new com.intellij.notification.Notifications() {
+                        @Override
+                        public void notify(com.intellij.notification.Notification notification) {
+                            if (com.checkmarx.intellij.common.resources.Bundle.message(
+                                    com.checkmarx.intellij.common.resources.Resource.MCP_NOTIFICATION_TITLE)
+                                    .equals(notification.getTitle())) {
+                                shown.add(notification.getContent());
+                            }
+                        }
+                    });
+            try (MockedStatic<TenantSetting> tenantMock = mockStatic(TenantSetting.class);
+                 MockedStatic<com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver> resolver =
+                         mockStatic(com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver.class);
+                 MockedStatic<McpInstallService> installMock = mockStatic(McpInstallService.class);
+                 MockedConstruction<CxDevAssistWelcomeDialog> dlgMock = mockConstruction(CxDevAssistWelcomeDialog.class)) {
+                tenantMock.when(() -> TenantSetting.isAiMcpServerEnabled(any(), any())).thenReturn(true);
+                resolver.when(() -> com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver.resolve(any(), any()))
+                        .thenReturn(resolution);
+                installMock.when(() -> McpInstallService.configuredHandoffAsync(anyString(), any(), anyLong()))
+                        .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(result));
+
+                m.invoke(comp, "test-api-key");
+                com.intellij.testFramework.EdtTestUtil.runInEdtAndWait(
+                        com.intellij.testFramework.PlatformTestUtil::dispatchAllInvocationEventsInIdeEventQueue);
+
+                Assertions.assertEquals(outcome == McpWriteOutcome.SUPERSEDED ? 0 : 1, shown.size(),
+                        outcome + ": " + shown);
+            } finally {
+                com.intellij.openapi.util.Disposer.dispose(listening);
+            }
         }
     }
 
     @Test
-    public void installMcpAsync_withUpToDateResult_showsUpToDateNotification() throws Exception {
+    public void logoutButton_confirmed_runsTheSharedMcpLogoutCleanup() throws Exception {
+        GlobalSettingsState state = GlobalSettingsState.getInstance();
+        state.setAuthenticated(true);
+        state.setApiKeyEnabled(true);
         CxDevAssistSettingsComponent comp = new CxDevAssistSettingsComponent();
-        Method m = CxDevAssistSettingsComponent.class.getDeclaredMethod("installMcpAsync", String.class);
-        m.setAccessible(true);
+        Field logoutBtnField = CxDevAssistSettingsComponent.class.getDeclaredField("logoutButton");
+        logoutBtnField.setAccessible(true);
+        JButton logoutButton = (JButton) logoutBtnField.get(comp);
 
-        try (MockedStatic<McpSettingsInjector> mcpMock = mockStatic(McpSettingsInjector.class)) {
-            mcpMock.when(() -> McpSettingsInjector.installForCopilot(anyString())).thenReturn(false);
-            Assertions.assertDoesNotThrow(() -> m.invoke(comp, "credential"));
-            Thread.sleep(100);
+        try (MockedStatic<Messages> msgMock = mockStatic(Messages.class);
+             MockedStatic<AiAgent> agents = mockStatic(AiAgent.class, CALLS_REAL_METHODS);
+             MockedStatic<Utils> utilsMock = mockStatic(Utils.class, CALLS_REAL_METHODS)) {
+            msgMock.when(() -> Messages.showYesNoDialog(any(String.class), any(), any(), any(), any()))
+                    .thenReturn(Messages.YES);
+            agents.when(() -> AiAgent.logoutFromAllAgentsInBackground(any(), anyString()))
+                    .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+            utilsMock.when(Utils::resetSessionExpiredNotificationFlag).thenAnswer(i -> null);
+
+            java.awt.event.ActionEvent evt = new java.awt.event.ActionEvent(logoutButton, 0, "logout");
+            for (java.awt.event.ActionListener al : logoutButton.getActionListeners()) {
+                al.actionPerformed(evt);
+            }
+
+            // The cleanup that removes Token Based entries and keeps OAuth entries and other servers;
+            // what it removes is covered by the shared McpReviewRegressionTest logout tests
+            agents.verify(() -> AiAgent.logoutFromAllAgentsInBackground(any(), eq("on logout")));
         }
+    }
+
+    private static McpSwitchResult switchResult(McpWriteOutcome outcome) {
+        McpSwitchResult result = mock(McpSwitchResult.class);
+        when(result.getInstallOutcome()).thenReturn(outcome);
+        when(result.isSuperseded()).thenReturn(outcome == McpWriteOutcome.SUPERSEDED);
+        when(result.isComplete()).thenReturn(outcome != McpWriteOutcome.SUPERSEDED);
+        return result;
     }
 
     // ===== autoEnableAllRealtimeScanners — prefs set but applyUserPrefs returns false =====

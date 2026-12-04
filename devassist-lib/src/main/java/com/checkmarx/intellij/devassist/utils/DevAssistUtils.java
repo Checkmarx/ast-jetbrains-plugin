@@ -1,6 +1,7 @@
 package com.checkmarx.intellij.devassist.utils;
 
 import com.checkmarx.intellij.common.context.PluginContext;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.SeverityLevel;
@@ -78,6 +79,12 @@ public class DevAssistUtils {
 
     public static String getContainerTool() {
         return GlobalSettingsState.getInstance().getContainersTool();
+    }
+
+    public static String getSeverityThreshold() {
+        return DevAssistSeverityThreshold
+                .fromValue(GlobalSettingsState.getInstance().getDevAssistSeverityThreshold())
+                .getCliValue();
     }
 
     /**

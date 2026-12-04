@@ -317,7 +317,7 @@ public class ProblemDecorator {
     public void decorateUIForIgnoredVulnerability(Project project, PsiFile psiFile, List<ScanIssue> scanIssueList) {
         ApplicationManager.getApplication().invokeLater(() -> {
             try {
-                List<IgnoreEntry> ignoreEntryList = new IgnoreManager(project).getIgnoredEntries();
+                List<IgnoreEntry> ignoreEntryList = new IgnoreManager(project).getVisibleIgnoredEntries();
                 if (ignoreEntryList.isEmpty()) {
                     LOGGER.warn(format("RTS-Decorator: Not ignored vulnerabilities found! Skipping decoration for file: %s", psiFile.getName()));
                     return;

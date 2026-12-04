@@ -2,9 +2,14 @@ package com.checkmarx.intellij.devassist.configuration;
 
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.inspection.DevAssistInspectionMgr;
+import com.checkmarx.intellij.devassist.inspection.DevAssistScanStateHolder;
+import com.checkmarx.intellij.devassist.inspection.OpenFilesRescanner;
 import com.checkmarx.intellij.devassist.registry.ScannerRegistry;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
@@ -55,12 +60,36 @@ public final class ScannerLifeCycleManager implements Disposable {
      * @param controller global controller supplying enablement flags
      */
     public synchronized void updateFromGlobal(@NotNull GlobalScannerController controller) {
+        updateFromGlobal(controller, false);
+    }
+
+    public synchronized void updateFromGlobal(@NotNull GlobalScannerController controller, boolean forceRestart) {
+        if (forceRestart) {
+            DevAssistScanStateHolder scanStateHolder = DevAssistScanStateHolder.getInstance(project);
+            if (scanStateHolder != null) {
+                scanStateHolder.clear();
+            }
+        }
+        boolean scannerNewlyStarted = false;
         for (ScanEngine type : ScanEngine.values()) {
             boolean isEnabled = controller.isScannerGloballyEnabled(type);
-            if (isEnabled) start(type);
-            else stop(type);
+            if (isEnabled) {
+                if (forceRestart) stop(type);
+                boolean wasRegistered = controller.isRegistered(project, type);
+                start(type);
+                scannerNewlyStarted |= !wasRegistered && controller.isRegistered(project, type);
+            } else {
+                stop(type);
+            }
         }
-        startInspection();
+        if (forceRestart) {
+            restartDaemon();
+        } else {
+            startInspection();
+        }
+        if (forceRestart || scannerNewlyStarted) {
+            OpenFilesRescanner.scheduleBackgroundTabs(project);
+        }
     }
 
     /**
@@ -89,6 +118,14 @@ public final class ScannerLifeCycleManager implements Disposable {
             return;
         }
         registry.deregisterScanner(scannerType.name());
+    }
+
+    private void restartDaemon() {
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!project.isDisposed()) {
+                DaemonCodeAnalyzer.getInstance(project).restart();
+            }
+        }, ModalityState.NON_MODAL);
     }
 
     /**

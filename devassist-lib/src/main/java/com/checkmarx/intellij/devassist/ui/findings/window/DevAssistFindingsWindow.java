@@ -274,7 +274,7 @@ public class DevAssistFindingsWindow extends SimpleToolWindowPanel implements Di
         JBScrollPane scrollPane = new JBScrollPane(tree);
 
         // Get the actual count of ignored findings
-        int ignoredCount = new IgnoreManager(project).getIgnoredEntries().size();
+        int ignoredCount = new IgnoreManager(project).getVisibleIgnoredEntries().size();
 
         // Create promotional panel for findings with click action to navigate to Ignored Findings tab
         // Store reference for dynamic updates when ignore file changes
