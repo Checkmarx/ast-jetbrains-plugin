@@ -56,14 +56,6 @@ class RealtimeScannersSettingsConfigurableProviderTest {
         assertTrue(provider.canCreateConfigurable());
     }
 
-    @Test
-    @DisplayName("Cannot create configurable when not authenticated")
-    void testCanCreateConfigurable_NotAuthenticated() {
-        when(mockGlobalState.isAuthenticated()).thenReturn(false);
-        
-        RealtimeScannersSettingsConfigurableProvider provider = new RealtimeScannersSettingsConfigurableProvider();
-        assertFalse(provider.canCreateConfigurable());
-    }
 
     @Test
     @DisplayName("Can create with OneAssist license")
@@ -121,14 +113,14 @@ class RealtimeScannersSettingsConfigurableProviderTest {
     }
 
     @Test
-    @DisplayName("Cannot create configurable when not authenticated and no license")
-    void canCreateConfigurable_notAuthenticatedAndNoLicense_returnsFalse() {
+    @DisplayName("Offered before sign-in, before the license is known, so MCP choices can be saved")
+    void canCreateConfigurable_signedOut_returnsTrueBeforeLicenseIsKnown() {
         when(mockGlobalState.isAuthenticated()).thenReturn(false);
         when(mockGlobalState.isOneAssistLicenseEnabled()).thenReturn(false);
         when(mockGlobalState.isDevAssistLicenseEnabled()).thenReturn(false);
 
         RealtimeScannersSettingsConfigurableProvider provider = new RealtimeScannersSettingsConfigurableProvider();
-        assertFalse(provider.canCreateConfigurable());
+        assertTrue(provider.canCreateConfigurable());
     }
 }
 
