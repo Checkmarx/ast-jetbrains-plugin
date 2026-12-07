@@ -104,6 +104,9 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     private final ComboBox<DevAssistSeverityThreshold> severityThresholdCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
     private final JBLabel severityThresholdHint = new JBLabel();
 
+    /** Checkmarx Self-Healing for Claude Code in JetBrains. Off by default; saved in {@link GlobalSettingsState}. */
+    private final JBCheckBox selfHealingCheckbox = new JBCheckBox(Bundle.message(Resource.SELF_HEALING_CHECKBOX));
+
     private final ComboBox<String> aiAgentCombo = new ComboBox<>(
             Arrays.stream(AiAgent.values()).map(AiAgent::getAgentName).toArray(String[]::new));
 
@@ -284,6 +287,11 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         JBLabel severityThresholdIcon = new JBLabel(AllIcons.General.Information);
         mainPanel.add(severityThresholdIcon, "split 2, gapleft 15");
         mainPanel.add(severityThresholdHint, "wrap");
+
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.SELF_HEALING_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JSeparator(), "growx, wrap");
+        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.SELF_HEALING_DESCRIPTION))), "span, wrap, gapleft 15");
+        mainPanel.add(selfHealingCheckbox, "wrap, gapleft 15");
 
         // MCP sections follow VS Code's order and are shown signed in and signed out alike
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.AI_AGENT_SECTION_TITLE))), "split 2, span, gaptop 10");
@@ -746,6 +754,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
                 || iacCheckbox.isSelected() != state.isIacRealtime()
                 || !Objects.equals(containersToolCombo.getSelectedItem(), state.getContainersTool())
                 || getSelectedSeverityThreshold() != DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold())
+                || selfHealingCheckbox.isSelected() != state.isSelfHealingEnabled()
                 || !Objects.equals(aiAgentToSettingsValue((String) aiAgentCombo.getSelectedItem()),
                         AiAgent.fromSettingsValue(state.getAiAgent()).name())
                 || isAuthModeModified()
@@ -789,6 +798,8 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         String selectedValue = (String) containersToolCombo.getSelectedItem();
         state.setContainersTool(selectedValue);
         state.setDevAssistSeverityThreshold(getSelectedSeverityThreshold().name());
+        // Saved here, written to the JetBrains onboarding file once SETTINGS_APPLIED is published below
+        state.setSelfHealingEnabled(selfHealingCheckbox.isSelected());
 
         AiAgent previousAgent = AiAgent.fromSettingsValue(state.getAiAgent());
         AiAgent newAgent = AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
@@ -950,6 +961,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         containersToolCombo.setSelectedItem(state.getContainersTool());
         severityThresholdCombo.setSelectedItem(DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold()));
         updateSeverityThresholdHint();
+        selfHealingCheckbox.setSelected(state.isSelfHealingEnabled());
         // Set before the agent dropdown, whose listener derives the displayed mode from it
         long generation = ++authModeGeneration;
         authModeChangedByUser = false;
@@ -1144,6 +1156,8 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         iacCheckbox.setEnabled(enabled);
         containersToolCombo.setEnabled(enabled);
         severityThresholdCombo.setEnabled(enabled);
+        // Disabled signed out or without MCP / a license; the saved choice is kept and comes back with them
+        selfHealingCheckbox.setEnabled(enabled);
     }
 
     private void disableAssistUI(String message, Color color, boolean keepVisible) {
