@@ -29,7 +29,7 @@ class TelemetryServiceDeliveryTest {
     }
 
     private static TelemetryEvent event() {
-        return TelemetryEvent.builder().eventType("Scan").subType("scantriggerd").build();
+        return TelemetryEvent.builder().eventType("scan").subType("scantriggered").build();
     }
 
     @Test

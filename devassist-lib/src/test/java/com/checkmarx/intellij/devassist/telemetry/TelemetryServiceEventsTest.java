@@ -143,10 +143,10 @@ class TelemetryServiceEventsTest {
 
         TelemetryEvent event = single();
         assertEquals("click", event.getEventType());
-        assertEquals("Ignore", event.getSubType());
+        assertEquals("ignore", event.getSubType());
         assertEquals("Oss", event.getEngine());
         assertEquals("Critical", event.getProblemSeverity());
-        assertEquals("JetBrains AI Assistant", event.getAiProvider());
+        assertNull(event.getAiProvider());
         assertEquals("Vulnerability ignored successfully.", event.getStatusResult());
         assertEquals(REPO, event.getRepoUrl());
         assertEquals("lodash@4.17.20", event.getEventAttributes().get("vulnerabilityId"));
@@ -176,10 +176,10 @@ class TelemetryServiceEventsTest {
         TelemetryService.logScanResults(scanResult("Critical", "Low", "low"), ScanEngine.SECRETS, "/repo/app.py");
 
         TelemetryEvent event = single();
-        assertEquals("Scan", event.getEventType());
-        assertEquals("scantriggerd", event.getSubType());
+        assertEquals("scan", event.getEventType());
+        assertEquals("scantriggered", event.getSubType());
         assertEquals("Secrets", event.getEngine());
-        assertEquals("Critical", event.getProblemSeverity());
+        assertNull(event.getProblemSeverity());
         assertEquals(3, event.getTotalCount());
         assertEquals("Critical=1, High=0, Medium=0, Low=2, Info=0", event.getStatusResult());
         assertEquals("v2", event.getEventAttributes().get("apiVersion"));
@@ -242,6 +242,16 @@ class TelemetryServiceEventsTest {
         assertEquals("2026-11-26T08:00:00Z", install.getEventAttributes().get("installationTimestamp"));
         assertEquals(List.of(), failures());
         assertFalse(stored.containsKey(INSTALL_PENDING));
+    }
+
+    @Test
+    @DisplayName("login timestamp: UTC with milliseconds, like the reference payloads")
+    void loginTimestamp_formatIsUtcWithMillis() {
+        TelemetryService.logLoginEvent(TelemetryConstants.AUTH_METHOD_OAUTH, true, null);
+
+        assertTrue(sent.get(0).getEventAttributes().get("loginTimestamp")
+                .matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
+                sent.get(0).getEventAttributes().get("loginTimestamp"));
     }
 
     @Test

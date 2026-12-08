@@ -42,7 +42,6 @@ public final class TelemetryEventFactory {
                 .eventType(TYPE_SCAN)
                 .subType(SUB_TYPE_SCAN_TRIGGERED)
                 .engine(engine)
-                .problemSeverity(highestSeverity(counts))
                 .totalCount(total)
                 .status(STATUS_SUCCESS)
                 .statusResult(formatSeverityCounts(counts))
@@ -120,7 +119,7 @@ public final class TelemetryEventFactory {
                 .subType(subType)
                 .engine(engine)
                 .problemSeverity(severity)
-                .aiProvider(aiProvider)
+                .aiProvider(SUB_TYPE_VIEW_DETAILS.equals(subType) ? aiProvider : null)
                 .status(STATUS_SUCCESS)
                 .statusResult(clickStatusResult(subType))
                 .repoUrl(repoUrl)
@@ -174,10 +173,6 @@ public final class TelemetryEventFactory {
             }
         }
         return counts;
-    }
-
-    public static String highestSeverity(Map<String, Integer> counts) {
-        return SEVERITY_LABELS.stream().filter(label -> counts.getOrDefault(label, 0) > 0).findFirst().orElse("");
     }
 
     public static String formatSeverityCounts(Map<String, Integer> counts) {

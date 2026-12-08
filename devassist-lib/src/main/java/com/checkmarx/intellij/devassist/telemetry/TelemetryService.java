@@ -20,6 +20,8 @@ import com.intellij.openapi.extensions.PluginId;
 import org.apache.commons.lang3.StringUtils;
 
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -55,6 +57,8 @@ public final class TelemetryService {
 
     private static final String THREAD_NAME = "Checkmarx-Telemetry";
     private static final int MAX_QUEUED_EVENTS = 200;
+    private static final DateTimeFormatter TIMESTAMP_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     // One thread: each event starts a CLI process, and login, pending failures and install must stay in order.
     private static final Executor DEFAULT_EXECUTOR = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -90,7 +94,7 @@ public final class TelemetryService {
             }
             boolean upgraded = isExistingInstallation(GlobalSettingsState.getInstance());
             properties.setValue("checkmarx.telemetry.installationId", generateInstallationId(getIdeName()));
-            properties.setValue("checkmarx.telemetry.installationTimestamp", Instant.now().toString());
+            properties.setValue("checkmarx.telemetry.installationTimestamp", now());
             if (!upgraded) {
                 properties.setValue("checkmarx.telemetry.installEventPending", "true");
             }
@@ -148,12 +152,12 @@ public final class TelemetryService {
      */
     public static void logLoginEvent(String authMethod, boolean success, String reason) {
         if (!success) {
-            String attemptTime = Instant.now().toString();
+            String attemptTime = now();
             runAsync(() -> recordLoginFailure(authMethod, attemptTime, reason));
             return;
         }
         runAsync(() -> {
-            deliver(withCommonFields(TelemetryEventFactory.loginEvent(authMethod, true, null, Instant.now().toString())), null);
+            deliver(withCommonFields(TelemetryEventFactory.loginEvent(authMethod, true, null, now())), null);
             flushPendingLoginFailures();
             flushPendingInstallEvent();
         });
@@ -483,6 +487,10 @@ public final class TelemetryService {
     private static String getAgentName() {
         String ideName = getIdeName();
         return ideName.isEmpty() ? Constants.JET_BRAINS_AGENT_NAME : Constants.JET_BRAINS_AGENT_NAME + " " + ideName;
+    }
+
+    private static String now() {
+        return TIMESTAMP_FORMAT.format(Instant.now());
     }
 
     private static String getIdeName() {

@@ -9,16 +9,15 @@ public final class TelemetryConstants {
 
     public static final String TYPE_INSTALL = "install";
     public static final String TYPE_AUTHENTICATION = "authentication";
-    public static final String TYPE_SCAN = "Scan";
+    public static final String TYPE_SCAN = "scan";
     public static final String TYPE_CLICK = "click";
 
-    // Event sub types. "scantriggerd" is the spelling used in the design document.
     public static final String SUB_TYPE_INSTALLATION = "installation";
     public static final String SUB_TYPE_AUTHENTICATION = "authentication";
-    public static final String SUB_TYPE_SCAN_TRIGGERED = "scantriggerd";
+    public static final String SUB_TYPE_SCAN_TRIGGERED = "scantriggered";
     public static final String SUB_TYPE_FIX_WITH_AI_CHAT = "fixWithAIChat";
     public static final String SUB_TYPE_VIEW_DETAILS = "viewDetails";
-    public static final String SUB_TYPE_IGNORE = "Ignore";
+    public static final String SUB_TYPE_IGNORE = "ignore";
     public static final String SUB_TYPE_IGNORE_ALL = "ignoreAll";
 
     public static final String STATUS_RESULT_VIEW_DETAILS = "Vulnerability details opened successfully.";

@@ -15,16 +15,16 @@ import static org.junit.jupiter.api.Assertions.*;
 class TelemetryEventFactoryTest {
 
     @Test
-    @DisplayName("scanEvent_mixedSeverities_countsAndHighestSeverity")
-    void scanEvent_mixedSeverities_countsAndHighestSeverity() {
+    @DisplayName("scanEvent_mixedSeverities_countsWithoutSeverity")
+    void scanEvent_mixedSeverities_countsWithoutSeverity() {
         List<String> severities = Arrays.asList("High", "Medium", "Medium", "Low", "Critical", "Malicious", "Unknown");
 
         TelemetryEvent event = TelemetryEventFactory.scanEvent("Oss", severities, "https://github.com/org/repo").build();
 
-        assertEquals("Scan", event.getEventType());
-        assertEquals("scantriggerd", event.getSubType());
+        assertEquals("scan", event.getEventType());
+        assertEquals("scantriggered", event.getSubType());
         assertEquals("Oss", event.getEngine());
-        assertEquals("Critical", event.getProblemSeverity());
+        assertNull(event.getProblemSeverity());
         assertEquals(Integer.valueOf(7), event.getTotalCount());
         assertEquals("success", event.getStatus());
         assertEquals("Critical=2, High=1, Medium=2, Low=1, Info=1", event.getStatusResult());
@@ -39,7 +39,7 @@ class TelemetryEventFactoryTest {
         TelemetryEvent event = TelemetryEventFactory.scanEvent("Secrets", Collections.emptyList(), "").build();
 
         assertEquals(Integer.valueOf(0), event.getTotalCount());
-        assertEquals("", event.getProblemSeverity());
+        assertNull(event.getProblemSeverity());
         assertEquals("Critical=0, High=0, Medium=0, Low=0, Info=0", event.getStatusResult());
     }
 
@@ -49,7 +49,7 @@ class TelemetryEventFactoryTest {
         TelemetryEvent event = TelemetryEventFactory.scanEvent("Containers", Arrays.asList("OK", "ok", null), "").build();
 
         assertEquals(Integer.valueOf(1), event.getTotalCount());
-        assertEquals("Info", event.getProblemSeverity());
+        assertNull(event.getProblemSeverity());
         assertEquals("Critical=0, High=0, Medium=0, Low=0, Info=1", event.getStatusResult());
     }
 
@@ -67,7 +67,7 @@ class TelemetryEventFactoryTest {
         TelemetryEvent event = TelemetryEventFactory.scanFailureEvent("Asca",
                 new RuntimeException("failed with token=abc123secret"), "https://github.com/org/repo").build();
 
-        assertEquals("Scan", event.getEventType());
+        assertEquals("scan", event.getEventType());
         assertEquals("failure", event.getStatus());
         assertEquals("Asca", event.getEngine());
         assertNull(event.getTotalCount());
@@ -176,7 +176,7 @@ class TelemetryEventFactoryTest {
     @DisplayName("clickEvent_statusResultPerAction")
     void clickEvent_statusResultPerAction() {
         assertEquals("Vulnerability ignored successfully.",
-                TelemetryEventFactory.clickEvent("Ignore", "Oss", "High", "Copilot", "lodash@4.17.20", "").build().getStatusResult());
+                TelemetryEventFactory.clickEvent("ignore", "Oss", "High", "Copilot", "lodash@4.17.20", "").build().getStatusResult());
         assertEquals("All vulnerabilities of this type ignored successfully.",
                 TelemetryEventFactory.clickEvent("ignoreAll", "Oss", "High", "Copilot", "lodash@4.17.20", "").build().getStatusResult());
         assertEquals("",
