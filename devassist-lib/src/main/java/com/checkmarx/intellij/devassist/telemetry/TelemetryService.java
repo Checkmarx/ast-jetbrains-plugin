@@ -320,6 +320,18 @@ public final class TelemetryService {
         logUserAction(scanIssue, SUB_TYPE_IGNORE_ALL, "Ignore All");
     }
 
+    /**
+     * Logs a settings change the user made themselves (for example Self-Healing turned on or off).
+     *
+     * @param eventType the settings event type (e.g. "settings")
+     * @param subType   the setting that changed and its new value
+     */
+    public static void logSettingsChange(String eventType, String subType) {
+        String provider = getAIAgentProvider();
+        sendAsync(() -> TelemetryEventFactory.settingsChangeEvent(eventType, subType, provider),
+                wrapper -> wrapper.telemetryAIEvent(provider, getAgentName(), eventType, subType, "", "", "", "", 0));
+    }
+
     // ------------------------------------------------------------------ delivery
 
     private static void runAsync(Runnable task) {

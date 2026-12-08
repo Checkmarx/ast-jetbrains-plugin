@@ -100,8 +100,8 @@ public final class SelfHealingSyncService implements SettingsListener, Disposabl
         Boolean previous = lastChoice;
         lastChoice = choice;
         if (previous != null && previous != choice && state.isAuthenticated()) {
-            TelemetryService.setUserEventDataForLogs(EVENT_TYPE_SETTINGS,
-                    choice ? SUB_TYPE_ENABLED : SUB_TYPE_DISABLED, "", "");
+            TelemetryService.logSettingsChange(EVENT_TYPE_SETTINGS,
+                    choice ? SUB_TYPE_ENABLED : SUB_TYPE_DISABLED);
         }
     }
 

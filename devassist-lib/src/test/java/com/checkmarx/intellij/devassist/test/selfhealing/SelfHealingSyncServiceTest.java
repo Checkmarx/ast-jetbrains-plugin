@@ -272,19 +272,18 @@ class SelfHealingSyncServiceTest {
         signedIn();
         when(state.isSelfHealingEnabled()).thenReturn(false);
         service.sync();                                          // first sync: nothing to compare with
-        telemetryStatic.verify(() -> TelemetryService.setUserEventDataForLogs(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()), never());
+        telemetryStatic.verify(() -> TelemetryService.logSettingsChange(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()), never());
 
         when(state.isSelfHealingEnabled()).thenReturn(true);
         service.sync();
-        telemetryStatic.verify(() -> TelemetryService.setUserEventDataForLogs("settings", "selfHealingEnabled", "", ""), times(1));
+        telemetryStatic.verify(() -> TelemetryService.logSettingsChange("settings", "selfHealingEnabled"), times(1));
 
         service.sync();                                          // unchanged: no repeat
-        telemetryStatic.verify(() -> TelemetryService.setUserEventDataForLogs("settings", "selfHealingEnabled", "", ""), times(1));
+        telemetryStatic.verify(() -> TelemetryService.logSettingsChange("settings", "selfHealingEnabled"), times(1));
 
         when(state.isSelfHealingEnabled()).thenReturn(false);
         service.sync();
-        telemetryStatic.verify(() -> TelemetryService.setUserEventDataForLogs("settings", "selfHealingDisabled", "", ""), times(1));
+        telemetryStatic.verify(() -> TelemetryService.logSettingsChange("settings", "selfHealingDisabled"), times(1));
     }
 
     @Test
@@ -297,7 +296,6 @@ class SelfHealingSyncServiceTest {
         when(state.isAuthenticated()).thenReturn(false);
         service.sync();
 
-        telemetryStatic.verify(() -> TelemetryService.setUserEventDataForLogs(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()), never());
+        telemetryStatic.verify(() -> TelemetryService.logSettingsChange(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()), never());
     }
 }
