@@ -365,14 +365,34 @@ jobs:
             echo "RELEASE_NAME=${TAG}" >> "$GITHUB_ENV"
           fi
 
-      - name: Create Release or Prerelease
+      # The repository uses immutable releases: assets can only be uploaded while a
+      # release is still a draft. Create the release as a draft, let the action
+      # attach the assets, then publish it (as a prerelease when a channel is set).
+      - name: Create draft release and upload assets
         uses: step-security/action-gh-release@277bfa82abcfdb73e5bbb19e213fd76532ee2be5 # v3.0.0
         with:
           tag_name: ${{ needs.resolve.outputs.gh_tag }}
+          target_commitish: ${{ github.sha }}
           name: ${{ env.RELEASE_NAME }}
           files: release-assets/*
+          draft: true
           prerelease: ${{ inputs.rchannels != '' && inputs.rchannels != null }}
           body_path: ${{ env.BODY_FILE }}
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GH_TAG: ${{ needs.resolve.outputs.gh_tag }}
+          INPUT_RCHANNELS: ${{ inputs.rchannels }}
+        run: |
+          if [[ -n "${INPUT_RCHANNELS}" ]]; then
+            echo "Publishing ${GH_TAG} as a pre-release..."
+            gh release edit "${GH_TAG}" --draft=false --prerelease
+          else
+            echo "Publishing ${GH_TAG} as a release..."
+            gh release edit "${GH_TAG}" --draft=false --prerelease=false
+          fi
 
       - name: Echo CLI version and tag name to outputs
         id: set_outputs
