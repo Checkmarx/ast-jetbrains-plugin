@@ -112,7 +112,7 @@ Key package roots under `src/main/java/`:
 | Build System | Gradle (with wrapper) | 8.x |
 | Annotation Processing | Lombok (io.freefair.lombok) | 8.6 |
 | Plugin Development | org.jetbrains.intellij | 1.17.4 |
-| Platform API | ast-cli-java-wrapper | 2.4.25 (configurable) |
+| Platform API | ast-cli-java-wrapper | 2.4.34 (configurable) |
 | Serialization | Jackson BOM | 2.22.0 |
 | HTTP | OkHttp3 / Okio | 4.12.0 / 3.8.0 |
 | Logging | Log4j | 2.23.1 |
@@ -464,7 +464,6 @@ All telemetry calls are asynchronous via `CompletableFuture` and use `CxWrapperF
 | `test-ui-ubuntu.yml` | Manual | Platform-specific UI tests (Ubuntu) |
 | `test-ui-mac.yml` | Manual | Platform-specific UI tests (macOS) |
 | `test-ui-windows.yml` | Manual | Platform-specific UI tests (Windows) |
-| `checkmarx-one-scan.yml` | Daily schedule | Security scanning of the plugin codebase via Checkmarx One |
 | `scan-github-action.yml` | PR, manual | Zizmor linter for GitHub Actions security scanning |
 | `manual-tag.yml` | Manual | Manual tagging and release triggering |
 | `delete-dev-releases.yml` | Manual | Cleanup of old development releases |
@@ -476,6 +475,7 @@ All telemetry calls are asynchronous via `CompletableFuture` and use `CxWrapperF
 - `nightly.yml` — Nightly builds and tagging 
 - `issue-automation.yml` — Jira issue automation 
 - `update-wrapper-version.yml` — Auto-update CLI wrapper version 
+- `checkmarx-one-scan.yml` — Daily Checkmarx One scan of the plugin codebase
 ---
 
 ## Do Not (AI Assistant Rules)
