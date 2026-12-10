@@ -1,5 +1,6 @@
 package com.checkmarx.intellij.devassist.configuration;
 
+import com.checkmarx.intellij.devassist.cxcli.CxCliLoginSyncService;
 import com.checkmarx.intellij.devassist.listeners.DevAssistFileListener;
 import com.checkmarx.intellij.devassist.selfhealing.SelfHealingSyncService;
 import com.checkmarx.intellij.devassist.telemetry.TelemetryService;
@@ -17,6 +18,8 @@ public class GlobalScannerStartupActivity implements StartupActivity.DumbAware {
         ApplicationManager.getApplication().getService(GlobalScannerController.class);
         // Creates the service (it listens for applied settings) and writes the JetBrains onboarding file once
         SelfHealingSyncService.getInstance().syncAsync();
+        // Gives the cx CLI the login at startup, as VS Code does, when it has no working login of its own
+        CxCliLoginSyncService.getInstance().syncAsync();
         DevAssistFileListener.register(project);
         TelemetryService.startInstallTracking();
     }
