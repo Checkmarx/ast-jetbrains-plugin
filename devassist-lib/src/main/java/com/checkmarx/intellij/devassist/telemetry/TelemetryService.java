@@ -418,16 +418,28 @@ public final class TelemetryService {
         switch (issue.getScanEngine()) {
             case ASCA:
                 return Objects.nonNull(issue.getRuleId()) ? String.valueOf(issue.getRuleId()) : title;
-            case IAC:
-                return Objects.nonNull(issue.getSimilarityId()) && !issue.getSimilarityId().isBlank() ? issue.getSimilarityId() : title;
             case CONTAINERS:
-                return Objects.nonNull(issue.getImageTag()) && !issue.getImageTag().isBlank() ? title + ":" + issue.getImageTag() : title;
             case OSS:
-                return Objects.nonNull(issue.getPackageVersion()) && !issue.getPackageVersion().isBlank()
-                        ? title + "@" + issue.getPackageVersion() : title;
+                String cve = firstCve(issue);
+                return Objects.nonNull(cve) ? cve : title;
             default:
                 return title;
         }
+    }
+
+    /**
+     * First non-blank CVE of the issue's vulnerabilities, or null when none is reported.
+     */
+    private static String firstCve(ScanIssue issue) {
+        if (Objects.isNull(issue.getVulnerabilities())) {
+            return null;
+        }
+        return issue.getVulnerabilities().stream()
+                .filter(Objects::nonNull)
+                .map(vulnerability -> vulnerability.getCve())
+                .filter(cve -> Objects.nonNull(cve) && !cve.isBlank())
+                .findFirst()
+                .orElse(null);
     }
 
     /**

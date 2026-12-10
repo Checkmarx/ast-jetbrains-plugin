@@ -173,25 +173,54 @@ class TelemetryServiceDeliveryTest {
     void getVulnerabilityId_perEngine() {
         ScanIssue oss = issue(ScanEngine.OSS, "lodash");
         oss.setPackageVersion("4.17.20");
-        assertEquals("lodash@4.17.20", TelemetryService.getVulnerabilityId(oss));
+        assertEquals("lodash", TelemetryService.getVulnerabilityId(oss));
 
         ScanIssue ossNoVersion = issue(ScanEngine.OSS, "lodash");
         assertEquals("lodash", TelemetryService.getVulnerabilityId(ossNoVersion));
 
         ScanIssue container = issue(ScanEngine.CONTAINERS, "nginx");
         container.setImageTag("1.25");
-        assertEquals("nginx:1.25", TelemetryService.getVulnerabilityId(container));
+        assertEquals("nginx", TelemetryService.getVulnerabilityId(container));
 
         ScanIssue asca = issue(ScanEngine.ASCA, "Sql injection");
         asca.setRuleId(42);
         assertEquals("42", TelemetryService.getVulnerabilityId(asca));
+        assertEquals("Sql injection", TelemetryService.getVulnerabilityId(issue(ScanEngine.ASCA, "Sql injection")));
 
         ScanIssue iac = issue(ScanEngine.IAC, "Open port");
         iac.setSimilarityId("sim-1");
-        assertEquals("sim-1", TelemetryService.getVulnerabilityId(iac));
+        assertEquals("Open port", TelemetryService.getVulnerabilityId(iac));
+        ScanIssue iacNoTitle = new ScanIssue();
+        iacNoTitle.setScanEngine(ScanEngine.IAC);
+        assertEquals("", TelemetryService.getVulnerabilityId(iacNoTitle));
 
         assertEquals("AWS key", TelemetryService.getVulnerabilityId(issue(ScanEngine.SECRETS, "AWS key")));
         assertEquals("", TelemetryService.getVulnerabilityId(new ScanIssue()));
+    }
+
+    @Test
+    @DisplayName("getVulnerabilityId_sendsCveForOssAndContainers")
+    void getVulnerabilityId_sendsCveForOssAndContainers() {
+        ScanIssue oss = issue(ScanEngine.OSS, "log4j-core");
+        oss.setPackageVersion("2.14.1");
+        com.checkmarx.intellij.devassist.model.Vulnerability blank = new com.checkmarx.intellij.devassist.model.Vulnerability();
+        blank.setCve(" ");
+        com.checkmarx.intellij.devassist.model.Vulnerability cve = new com.checkmarx.intellij.devassist.model.Vulnerability();
+        cve.setCve("CVE-2021-44228");
+        oss.getVulnerabilities().add(blank);
+        oss.getVulnerabilities().add(cve);
+        assertEquals("CVE-2021-44228", TelemetryService.getVulnerabilityId(oss));
+
+        ScanIssue container = issue(ScanEngine.CONTAINERS, "nginx");
+        container.setImageTag("1.25");
+        com.checkmarx.intellij.devassist.model.Vulnerability containerCve = new com.checkmarx.intellij.devassist.model.Vulnerability();
+        containerCve.setCve("CVE-2023-0001");
+        container.getVulnerabilities().add(containerCve);
+        assertEquals("CVE-2023-0001", TelemetryService.getVulnerabilityId(container));
+
+        ScanIssue noCve = issue(ScanEngine.OSS, "lodash");
+        noCve.setPackageVersion("4.17.20");
+        assertEquals("lodash", TelemetryService.getVulnerabilityId(noCve));
     }
 
     @Test
