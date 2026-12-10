@@ -144,7 +144,7 @@ class TelemetryServiceEventsTest {
         TelemetryEvent event = single();
         assertEquals("click", event.getEventType());
         assertEquals("ignore", event.getSubType());
-        assertEquals("Oss", event.getEngine());
+        assertEquals("oss", event.getEngine());
         assertEquals("Critical", event.getProblemSeverity());
         assertNull(event.getAiProvider());
         assertEquals("Vulnerability ignored successfully.", event.getStatusResult());
@@ -178,11 +178,32 @@ class TelemetryServiceEventsTest {
         TelemetryEvent event = single();
         assertEquals("scan", event.getEventType());
         assertEquals("scantriggered", event.getSubType());
-        assertEquals("Secrets", event.getEngine());
+        assertEquals("secrets", event.getEngine());
         assertNull(event.getProblemSeverity());
         assertEquals(3, event.getTotalCount());
         assertEquals("Critical=1, High=0, Medium=0, Low=2, Info=0", event.getStatusResult());
         assertEquals("v2", event.getEventAttributes().get("apiVersion"));
+    }
+
+    @Test
+    @DisplayName("engine names are the ones the realtime-scanner accepts: oss, secrets, iac, asca, containers")
+    void engineNames_followDesignPage() {
+        for (ScanEngine engine : List.of(ScanEngine.OSS, ScanEngine.SECRETS, ScanEngine.IAC, ScanEngine.ASCA, ScanEngine.CONTAINERS)) {
+            TelemetryService.logScanResults(scanResult(), engine, "/repo/app");
+        }
+
+        assertEquals(List.of("oss", "secrets", "iac", "asca", "containers"),
+                sent.stream().map(TelemetryEvent::getEngine).collect(Collectors.toList()));
+    }
+
+    @Test
+    @DisplayName("old CLI: IaC and Secrets keep the names the scanner reads on the previous format")
+    void unknownFlag_legacyKeepsPreviousEngineNames() throws Exception {
+        when(wrapper.telemetryAIEvent(any(TelemetryEvent.class))).thenThrow(new CxException(1, "Error: unknown flag: --agent-version"));
+
+        TelemetryService.logScanResults(scanResult("High"), ScanEngine.IAC, "/repo/main.tf");
+
+        verify(wrapper).telemetryAIEvent("", "", "", "", "", "", "IaC", "High", 1);
     }
 
     @Test
@@ -204,7 +225,7 @@ class TelemetryServiceEventsTest {
 
         TelemetryEvent event = single();
         assertEquals("failure", event.getStatus());
-        assertEquals("Asca", event.getEngine());
+        assertEquals("asca", event.getEngine());
         assertEquals("Scan failed. Reason: engine missing at <path>, Error Code: N/A", event.getStatusResult());
     }
 
