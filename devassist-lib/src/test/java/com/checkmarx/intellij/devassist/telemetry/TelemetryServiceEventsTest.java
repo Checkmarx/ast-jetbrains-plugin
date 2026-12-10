@@ -149,7 +149,7 @@ class TelemetryServiceEventsTest {
         assertNull(event.getAiProvider());
         assertEquals("Vulnerability ignored successfully.", event.getStatusResult());
         assertEquals(REPO, event.getRepoUrl());
-        assertEquals("lodash@4.17.20", event.getEventAttributes().get("vulnerabilityId"));
+        assertEquals("lodash", event.getEventAttributes().get("vulnerabilityId"));
     }
 
     @Test
