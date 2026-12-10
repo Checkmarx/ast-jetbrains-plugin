@@ -259,11 +259,11 @@ class CxDevAssistSettingsComponentTest {
     }
 
     @Test
-    void shouldShowAssistLink_WhenNotAuthenticated_ReturnsFalse() throws Exception {
+    void shouldShowAssistLink_WhenNotAuthenticated_ReturnsTrue() throws Exception {
         when(mockState.isAuthenticated()).thenReturn(false);
 
         boolean result = (boolean) invokePrivate(component, "shouldShowAssistLink", new Class[]{});
-        assertFalse(result);
+        assertTrue(result, "MCP settings can be chosen before sign-in");
     }
 
     @Test

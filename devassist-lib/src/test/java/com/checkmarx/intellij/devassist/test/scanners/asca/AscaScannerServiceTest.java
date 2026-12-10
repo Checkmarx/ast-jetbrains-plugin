@@ -2,7 +2,9 @@ package com.checkmarx.intellij.devassist.test.scanners.asca;
 
 import com.checkmarx.ast.asca.ScanResult;
 import com.checkmarx.ast.wrapper.CxWrapper;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.wrapper.CxWrapperFactory;
+import com.checkmarx.intellij.devassist.ignore.IgnoreManager;
 import com.checkmarx.intellij.devassist.scanners.asca.AscaScannerService;
 import com.checkmarx.intellij.devassist.telemetry.TelemetryService;
 import com.checkmarx.intellij.devassist.utils.DevAssistUtils;
@@ -17,6 +19,7 @@ import com.intellij.psi.PsiFile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
 import java.io.IOException;
@@ -383,7 +386,7 @@ class AscaScannerServiceTest {
             ScanResult scanResult = mock(ScanResult.class);
             when(scanResult.getError()).thenReturn(null);
             when(scanResult.getScanDetails()).thenReturn(Collections.emptyList());
-            when(wrapper.ScanAsca(anyString(), anyBoolean(), anyString(), any())).thenReturn(scanResult);
+            when(wrapper.ScanAsca(anyString(), anyBoolean(), anyString(), any(), any())).thenReturn(scanResult);
 
             // DevAssistUtils.getIgnoreFilePath
             devUtilsMock.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn(null);
@@ -391,7 +394,8 @@ class AscaScannerServiceTest {
             // TelemetryService.logScanResults — no-op
             telemetryMock.when(() -> TelemetryService.logScanResults(
                     any(com.checkmarx.intellij.devassist.common.ScanResult.class),
-                    any(com.checkmarx.intellij.devassist.utils.ScanEngine.class))).thenAnswer(inv -> null);
+                    any(com.checkmarx.intellij.devassist.utils.ScanEngine.class),
+                    any())).thenAnswer(inv -> null);
 
             com.checkmarx.intellij.devassist.common.ScanResult<?> result =
                     spyService.scan(psiFile, "/project/Main.java");
@@ -535,6 +539,152 @@ class AscaScannerServiceTest {
             devUtilsMock.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn(null);
 
             assertNull(spyService.scan(psiFile, "/project/Main.java"));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private CxWrapper scanWithSeverityThreshold(String persistedThreshold, boolean hasIgnoredEntries) throws Exception {
+        AscaScannerService spyService = spy(new AscaScannerService());
+        doReturn(true).when(spyService).shouldScanFile(anyString(), eq(psiFile));
+        Project mockProject = mock(Project.class);
+        when(psiFile.getProject()).thenReturn(mockProject);
+        when(psiFile.getName()).thenReturn("Main.java");
+        when(virtualFile.getPath()).thenReturn("/project/Main.java");
+        when(virtualFile.isInLocalFileSystem()).thenReturn(true);
+        CxWrapper wrapper = mock(CxWrapper.class);
+
+        try (MockedStatic<ApplicationManager> appMgr = mockStatic(ApplicationManager.class);
+             MockedStatic<PsiDocumentManager> psiDocMgrStatic = mockStatic(PsiDocumentManager.class);
+             MockedStatic<CxWrapperFactory> factoryMock = mockStatic(CxWrapperFactory.class);
+             MockedStatic<TelemetryService> telemetryMock = mockStatic(TelemetryService.class);
+             MockedStatic<DevAssistUtils> devUtilsMock = mockStatic(DevAssistUtils.class);
+             MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class,
+                     (mock, context) -> when(mock.hasIgnoredEntries(any())).thenReturn(hasIgnoredEntries))) {
+            Application mockApp = mock(Application.class);
+            appMgr.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            Document mockDoc = mock(Document.class);
+            when(mockDoc.getText()).thenReturn("public class Main {}");
+            PsiDocumentManager psiDocMgr = mock(PsiDocumentManager.class);
+            psiDocMgrStatic.when(() -> PsiDocumentManager.getInstance(mockProject)).thenReturn(psiDocMgr);
+            when(psiDocMgr.getDocument(psiFile)).thenReturn(mockDoc);
+
+            doAnswer(inv -> ((Computable<?>) inv.getArgument(0)).compute())
+                    .when(mockApp).runReadAction(any(Computable.class));
+
+            devUtilsMock.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn(null);
+            devUtilsMock.when(DevAssistUtils::getSeverityThreshold).thenCallRealMethod();
+            GlobalSettingsState state = mock(GlobalSettingsState.class);
+            when(state.getDevAssistSeverityThreshold()).thenReturn(persistedThreshold);
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+
+            ScanResult scanResult = mock(ScanResult.class);
+            when(scanResult.getError()).thenReturn(null);
+            when(scanResult.getScanDetails()).thenReturn(Collections.emptyList());
+            when(wrapper.ScanAsca(anyString(), anyBoolean(), anyString(), any(), any())).thenReturn(scanResult);
+            factoryMock.when(CxWrapperFactory::build).thenReturn(wrapper);
+
+            assertNotNull(spyService.scan(psiFile, "/project/Main.java"));
+        }
+        return wrapper;
+    }
+
+    @Test
+    @DisplayName("scan passes the configured severity threshold in lowercase")
+    void scan_passesConfiguredSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("medium", false);
+        verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), eq("medium"));
+    }
+
+    @Test
+    @DisplayName("scan passes high when the severity threshold setting is missing")
+    void scan_passesHighWhenSeverityThresholdMissing() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold(null, false);
+        verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), eq("high"));
+    }
+
+    @Test
+    @DisplayName("full scan for ignored entries runs without the severity threshold")
+    void scan_fullScanRunsWithoutSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("LOW", true);
+        verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), eq("low"));
+        verify(wrapper).ScanAsca(anyString(), eq(true), anyString(), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("scan telemetry: success sends the scan event")
+    void scan_success_sendsScanEvent() throws Exception {
+        ScanResult scanResult = mock(ScanResult.class);
+        when(scanResult.getError()).thenReturn(null);
+        when(scanResult.getScanDetails()).thenReturn(Collections.emptyList());
+
+        runScanWithResult(scanResult, null, telemetry -> {
+            telemetry.verify(() -> TelemetryService.logScanResults(any(), eq(com.checkmarx.intellij.devassist.utils.ScanEngine.ASCA), eq("/project/Main.java")));
+            telemetry.verify(() -> TelemetryService.logScanFailureReason(any(), any(), any()), never());
+        });
+    }
+
+    @Test
+    @DisplayName("scan telemetry: an error result is sent as a failed scan, not as a clean scan")
+    void scan_errorResult_sendsFailureNotSuccess() throws Exception {
+        ScanResult scanResult = mock(ScanResult.class, RETURNS_DEEP_STUBS);
+        when(scanResult.getError().getDescription()).thenReturn("ASCA engine not installed");
+        when(scanResult.getScanDetails()).thenReturn(Collections.emptyList());
+
+        runScanWithResult(scanResult, null, telemetry -> {
+            telemetry.verify(() -> TelemetryService.logScanFailureReason(
+                    com.checkmarx.intellij.devassist.utils.ScanEngine.ASCA, "/project/Main.java", "ASCA engine not installed"));
+            telemetry.verify(() -> TelemetryService.logScanResults(any(), any(), any()), never());
+        });
+    }
+
+    @Test
+    @DisplayName("scan telemetry: a CLI exception is sent as a failed scan and returns null")
+    void scan_cliException_sendsFailure() throws Exception {
+        runScanWithResult(null, new com.checkmarx.ast.wrapper.CxException(1, "asca failed"), telemetry -> {
+            telemetry.verify(() -> TelemetryService.logScanFailure(
+                    eq(com.checkmarx.intellij.devassist.utils.ScanEngine.ASCA), eq("/project/Main.java"), any(Throwable.class)));
+            telemetry.verify(() -> TelemetryService.logScanResults(any(), any(), any()), never());
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private void runScanWithResult(ScanResult scanResult, Exception cliError,
+                                   java.util.function.Consumer<MockedStatic<TelemetryService>> checks) throws Exception {
+        AscaScannerService spyService = spy(new AscaScannerService());
+        doReturn(true).when(spyService).shouldScanFile(anyString(), eq(psiFile));
+        Project mockProject = mock(Project.class);
+        when(psiFile.getProject()).thenReturn(mockProject);
+        when(psiFile.getName()).thenReturn("Main.java");
+        when(virtualFile.getPath()).thenReturn("/project/Main.java");
+        when(virtualFile.isInLocalFileSystem()).thenReturn(true);
+
+        try (MockedStatic<ApplicationManager> appMgr = mockStatic(ApplicationManager.class);
+             MockedStatic<PsiDocumentManager> psiDocMgrStatic = mockStatic(PsiDocumentManager.class);
+             MockedStatic<CxWrapperFactory> factoryMock = mockStatic(CxWrapperFactory.class);
+             MockedStatic<TelemetryService> telemetryMock = mockStatic(TelemetryService.class);
+             MockedStatic<DevAssistUtils> devUtilsMock = mockStatic(DevAssistUtils.class)) {
+            Application mockApp = mock(Application.class);
+            appMgr.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            Document mockDoc = mock(Document.class);
+            when(mockDoc.getText()).thenReturn("public class Main {}");
+            PsiDocumentManager psiDocMgr = mock(PsiDocumentManager.class);
+            psiDocMgrStatic.when(() -> PsiDocumentManager.getInstance(mockProject)).thenReturn(psiDocMgr);
+            when(psiDocMgr.getDocument(psiFile)).thenReturn(mockDoc);
+            doAnswer(inv -> ((Computable<?>) inv.getArgument(0)).compute()).when(mockApp).runReadAction(any(Computable.class));
+            CxWrapper wrapper = mock(CxWrapper.class);
+            factoryMock.when(CxWrapperFactory::build).thenReturn(wrapper);
+            if (cliError != null) {
+                when(wrapper.ScanAsca(anyString(), anyBoolean(), anyString(), any(), any())).thenThrow(cliError);
+            } else {
+                when(wrapper.ScanAsca(anyString(), anyBoolean(), anyString(), any(), any())).thenReturn(scanResult);
+            }
+            devUtilsMock.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn(null);
+
+            com.checkmarx.intellij.devassist.common.ScanResult<?> result = spyService.scan(psiFile, "/project/Main.java");
+
+            assertEquals(cliError == null, result != null);
+            checks.accept(telemetryMock);
         }
     }
 }

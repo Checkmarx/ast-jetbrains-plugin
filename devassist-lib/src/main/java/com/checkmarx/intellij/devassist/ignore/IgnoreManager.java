@@ -2,6 +2,8 @@ package com.checkmarx.intellij.devassist.ignore;
 
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.common.ScanResult;
@@ -11,6 +13,7 @@ import com.checkmarx.intellij.devassist.model.ScanIssue;
 import com.checkmarx.intellij.devassist.model.Vulnerability;
 import com.checkmarx.intellij.devassist.problems.ProblemHelper;
 import com.checkmarx.intellij.devassist.problems.ProblemHolderService;
+import com.checkmarx.intellij.devassist.telemetry.TelemetryService;
 import com.checkmarx.intellij.devassist.utils.DevAssistConstants;
 import com.checkmarx.intellij.devassist.utils.DevAssistUtils;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
@@ -32,6 +35,7 @@ import com.intellij.psi.PsiFile;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static com.checkmarx.intellij.devassist.utils.DevAssistConstants.QUICK_FIX;
 import static java.lang.String.format;
@@ -86,6 +90,7 @@ public final class IgnoreManager {
         }
         LOGGER.debug(String.format("RTS-Ignore: Ignoring %s", vulnerabilityKey));
         ignoreFileManager.updateIgnoreData(vulnerabilityKey, ignoreEntry);
+        TelemetryService.logIgnorePackageAction(issueToIgnore);
         scanFileAndUpdateResults(issueToIgnore.getFilePath(), issueToIgnore.getScanEngine());
         showIgnoreSuccessNotification(project, issueToIgnore, vulnerabilityKey);
         LOGGER.debug(String.format("RTS-Ignore: Successfully added ignore entry for issue: %s", issueToIgnore.getTitle()));
@@ -133,6 +138,7 @@ public final class IgnoreManager {
         }
         ignoreEntry.setFiles(fileRefs);
         ignoreFileManager.updateIgnoreData(vulnerabilityKey, ignoreEntry);
+        TelemetryService.logIgnoreAllAction(issueToIgnore);
         LOGGER.debug(String.format("RTS-Ignore: Successfully added ignore entry for issue: %s", issueToIgnore.getTitle()));
         showIgnoreSuccessNotification(project, issueToIgnore, vulnerabilityKey);
     }
@@ -245,6 +251,14 @@ public final class IgnoreManager {
      */
     public List<IgnoreEntry> getIgnoredEntries() {
         return ignoreFileManager.getAllIgnoreEntries();
+    }
+
+    public List<IgnoreEntry> getVisibleIgnoredEntries() {
+        DevAssistSeverityThreshold threshold = DevAssistSeverityThreshold.fromValue(
+                GlobalSettingsState.getInstance().getDevAssistSeverityThreshold());
+        return getIgnoredEntries().stream()
+                .filter(entry -> threshold.includes(entry.getSeverity()))
+                .collect(Collectors.toList());
     }
 
     public String getIgnoreTempFilePath() {

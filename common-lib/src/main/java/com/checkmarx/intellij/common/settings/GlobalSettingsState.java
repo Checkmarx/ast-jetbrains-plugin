@@ -99,6 +99,14 @@ public class GlobalSettingsState implements PersistentStateComponent<GlobalSetti
     private boolean containersRealtime = false;
     private boolean iacRealtime = false;
     private String containersTool = "docker";
+    @Attribute("devAssistSeverityThreshold")
+    private String devAssistSeverityThreshold = DevAssistSeverityThreshold.DEFAULT.name();
+    /**
+     * Checkmarx Self-Healing for Claude Code in JetBrains. Off by default: the user has to turn it on, and it is
+     * only ever written to the JetBrains onboarding file while signed in.
+     */
+    @Attribute("selfHealingEnabled")
+    private boolean selfHealingEnabled = false;
     @Attribute("mcpEnabled")
     private boolean mcpEnabled = false;
     @Attribute("mcpStatusChecked")
@@ -108,6 +116,22 @@ public class GlobalSettingsState implements PersistentStateComponent<GlobalSetti
 
     @Attribute("aiAgent")
     private String aiAgent = "";
+
+    /** MCP authentication mode name ({@code McpAuthMode}); empty means not chosen yet. */
+    @Attribute("mcpAuthMode")
+    private String mcpAuthMode = "";
+
+    /** AI agent whose MCP entry is kept until an unfinished switch writes the new one; empty if none. */
+    @Attribute("mcpPendingCleanupAgent")
+    private String mcpPendingCleanupAgent = "";
+
+    /** Id of the switch that set {@link #mcpPendingCleanupAgent}; only that switch may clear it. */
+    @Attribute("mcpPendingCleanupId")
+    private String mcpPendingCleanupId = "";
+
+    /** Whether {@link #aiAgent} was saved while signed out, so sign-in keeps it even if its plugin is missing. */
+    @Attribute("aiAgentChosenBeforeLogin")
+    private boolean aiAgentChosenBeforeLogin = false;
 
     // Getters for license value
     // Setters for license value

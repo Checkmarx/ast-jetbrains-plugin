@@ -195,13 +195,15 @@ public class IacScannerService extends BaseScannerService<IacRealtimeResults> {
                 // Re-key ignore entries first (IaC simIds include line info and change when lines shift),
                 // so the subsequent scan with the ignore file uses up-to-date simIds and properly suppresses ignored findings.
                 updateIgnoredFileDataOnLatestResult(tempFilePath, psiFile.getProject(), uri);
-                IacRealtimeResults scanResults = CxWrapperFactory.build().iacRealtimeScan(tempFilePath, DevAssistUtils.getContainerTool(), DevAssistUtils.getIgnoreFilePath(psiFile.getProject()));
+                IacRealtimeResults scanResults = CxWrapperFactory.build().iacRealtimeScan(tempFilePath, DevAssistUtils.getContainerTool(),
+                        DevAssistUtils.getIgnoreFilePath(psiFile.getProject()), DevAssistUtils.getSeverityThreshold());
                 IacScanResultAdaptor scanResultAdaptor = new IacScanResultAdaptor(scanResults, fileType, uri);
-                TelemetryService.logScanResults(scanResultAdaptor, ScanEngine.IAC);
+                TelemetryService.logScanResults(scanResultAdaptor, ScanEngine.IAC, uri);
                 return scanResultAdaptor;
             }
         } catch (IOException | CxException | InterruptedException e) {
             LOGGER.warn(this.config.getErrorMessage(), e);
+            TelemetryService.logScanFailure(ScanEngine.IAC, uri, e);
         } finally {
             LOGGER.debug("Deleting temporary folder");
             if (Objects.nonNull(saveResult)) {
@@ -227,6 +229,7 @@ public class IacScannerService extends BaseScannerService<IacRealtimeResults> {
             IgnoreManager ignoreManager = new IgnoreManager(project);
             if (ignoreManager.hasIgnoredEntries(ScanEngine.IAC)) {
                 LOGGER.debug("IaC: Performing full scan without passing ignore file to update .checkmarxIgnored file");
+                // No threshold: ignore entries missing here get deleted
                 IacRealtimeResults fullScanResults = CxWrapperFactory.build().iacRealtimeScan(tempFilePath, DevAssistUtils.getContainerTool(), "");
                 if (fullScanResults != null) {
                     IacScanResultAdaptor fullScanResultAdaptor = new IacScanResultAdaptor(fullScanResults, fileType, filePath);

@@ -230,14 +230,16 @@ public class OssScannerService extends BaseScannerService<OssRealtimeResults> {
             }
             this.saveCompanionFile(tempSubFolder, uri);
             LOGGER.info("Start Realtime Scan On File: " + uri);
-            OssRealtimeResults scanResults = CxWrapperFactory.build().ossRealtimeScan(mainTempPath.get(), DevAssistUtils.getIgnoreFilePath(file.getProject()));
+            OssRealtimeResults scanResults = CxWrapperFactory.build().ossRealtimeScan(mainTempPath.get(),
+                    DevAssistUtils.getIgnoreFilePath(file.getProject()), DevAssistUtils.getSeverityThreshold());
             OssScanResultAdaptor scanResultAdaptor = new OssScanResultAdaptor(scanResults, uri);
-            TelemetryService.logScanResults(scanResultAdaptor, ScanEngine.OSS);
+            TelemetryService.logScanResults(scanResultAdaptor, ScanEngine.OSS, uri);
             // Update line numbers for ignored packages if any exist
             updateIgnoredFileDataOnLatestResult(mainTempPath.get(), file.getProject(), uri);
             return scanResultAdaptor;
         } catch (IOException | CxException | InterruptedException e) {
             LOGGER.warn(this.config.getErrorMessage(), e);
+            TelemetryService.logScanFailure(ScanEngine.OSS, uri, e);
         } finally {
             LOGGER.info("Deleting temporary folder");
             deleteTempFolder(tempSubFolder);
@@ -262,6 +264,7 @@ public class OssScannerService extends BaseScannerService<OssRealtimeResults> {
             IgnoreManager ignoreManager = new IgnoreManager(project);
             if (ignoreManager.hasIgnoredEntries(ScanEngine.OSS)) {
                 LOGGER.debug("OSS: Performing full scan to update line numbers for ignored packages");
+                // No threshold: ignore entries missing here get deleted
                 OssRealtimeResults fullScanResults = CxWrapperFactory.build()
                         .ossRealtimeScan(tempFilePath, "");
                 if (fullScanResults != null && fullScanResults.getPackages() != null) {

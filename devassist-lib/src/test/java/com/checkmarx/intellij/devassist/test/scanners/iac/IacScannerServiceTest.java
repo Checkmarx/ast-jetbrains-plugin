@@ -3,6 +3,7 @@ package com.checkmarx.intellij.devassist.test.scanners.iac;
 import com.checkmarx.ast.iacrealtime.IacRealtimeResults;
 import com.checkmarx.ast.realtime.RealtimeLocation;
 import com.checkmarx.ast.wrapper.CxWrapper;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.wrapper.CxWrapperFactory;
 import com.checkmarx.intellij.devassist.common.ScanResult;
 import com.checkmarx.intellij.devassist.ignore.IgnoreManager;
@@ -168,7 +169,7 @@ public class IacScannerServiceTest {
             utils.when(DevAssistUtils::getContainerTool).thenReturn("docker");
             utils.when(() -> DevAssistUtils.getFileExtension(psiFile)).thenReturn("tf");
             utils.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn("");
-            telemetry.when(() -> TelemetryService.logScanResults(any(ScanResult.class), any(ScanEngine.class))).then(invocation -> null);
+            telemetry.when(() -> TelemetryService.logScanResults(any(ScanResult.class), any(ScanEngine.class), any())).then(invocation -> null);
 
             CxWrapper wrapper = mock(CxWrapper.class);
             IacRealtimeResults results = mock(IacRealtimeResults.class);
@@ -189,7 +190,7 @@ public class IacScannerServiceTest {
             when(issue.getExpectedValue()).thenReturn("expected");
 
             when(results.getResults()).thenReturn(List.of(issue));
-            when(wrapper.iacRealtimeScan(anyString(), anyString(), anyString())).thenReturn(results);
+            when(wrapper.iacRealtimeScan(anyString(), anyString(), anyString(), any())).thenReturn(results);
             factory.when(CxWrapperFactory::build).thenReturn(wrapper);
 
             ScanResult<IacRealtimeResults> result = testService.scan(psiFile, "/repo/main.tf");
@@ -219,6 +220,90 @@ public class IacScannerServiceTest {
         assertEquals(DevAssistConstants.IAC_REALTIME_SCANNER, config.getConfigSection());
         assertEquals(DevAssistConstants.ACTIVATE_IAC_REALTIME_SCANNER, config.getActivateKey());
     }
+
+    private static final String IGNORE_FILE = "/project/.idea/.checkmarxIgnoredTempList";
+
+    private CxWrapper scanWithSeverityThreshold(String persistedThreshold, boolean hasIgnoredEntries) throws Exception {
+        when(virtualFile.exists()).thenReturn(true);
+        when(virtualFile.getExtension()).thenReturn("tf");
+        when(psiFile.getProject()).thenReturn(mock(com.intellij.openapi.project.Project.class));
+        Path tempDir = Files.createTempDirectory("iac-threshold");
+        IacScannerService testService = new TestableIacScannerService(tempDir);
+        CxWrapper wrapper = mock(CxWrapper.class);
+        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
+             MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class);
+             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
+             MockedStatic<TelemetryService> telemetry = mockStatic(TelemetryService.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class,
+                     (mock, context) -> when(mock.hasIgnoredEntries(any())).thenReturn(hasIgnoredEntries))) {
+            utils.when(() -> DevAssistUtils.getFileContent(psiFile)).thenReturn("resource");
+            utils.when(DevAssistUtils::getContainerTool).thenReturn("docker");
+            utils.when(() -> DevAssistUtils.getFileExtension(psiFile)).thenReturn("tf");
+            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn(IGNORE_FILE);
+            utils.when(DevAssistUtils::getSeverityThreshold).thenCallRealMethod();
+            GlobalSettingsState state = mock(GlobalSettingsState.class);
+            when(state.getDevAssistSeverityThreshold()).thenReturn(persistedThreshold);
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+            IacRealtimeResults results = mock(IacRealtimeResults.class);
+            when(results.getResults()).thenReturn(List.of());
+            when(wrapper.iacRealtimeScan(anyString(), anyString(), anyString(), any())).thenReturn(results);
+            factory.when(CxWrapperFactory::build).thenReturn(wrapper);
+
+            assertNotNull(testService.scan(psiFile, "/repo/main.tf"));
+        }
+        return wrapper;
+    }
+
+    @Test
+    @DisplayName("scan passes the configured severity threshold in lowercase")
+    void scanPassesConfiguredSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("Critical", false);
+        verify(wrapper).iacRealtimeScan(anyString(), eq("docker"), eq(IGNORE_FILE), eq("critical"));
+    }
+
+    @Test
+    @DisplayName("scan passes high when the severity threshold setting is missing")
+    void scanPassesHighWhenSeverityThresholdMissing() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold(null, false);
+        verify(wrapper).iacRealtimeScan(anyString(), eq("docker"), eq(IGNORE_FILE), eq("high"));
+    }
+
+    @Test
+    @DisplayName("full scan for ignored entries runs without the severity threshold")
+    void fullScanRunsWithoutSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("MEDIUM", true);
+        verify(wrapper).iacRealtimeScan(anyString(), eq("docker"), eq(IGNORE_FILE), eq("medium"));
+        verify(wrapper).iacRealtimeScan(anyString(), eq("docker"), eq(""));
+        verify(wrapper, never()).iacRealtimeScan(anyString(), anyString(), eq(""), any());
+    }
+
+    @Test
+    @DisplayName("scan sends a failed scan event when the CLI fails")
+    void scanCliException_sendsFailedScanEvent() throws Exception {
+        when(virtualFile.exists()).thenReturn(true);
+        when(virtualFile.getExtension()).thenReturn("tf");
+        when(virtualFile.getPath()).thenReturn("/repo/main.tf");
+        when(psiFile.getProject()).thenReturn(mock(com.intellij.openapi.project.Project.class));
+        IacScannerService testService = new TestableIacScannerService(Files.createTempDirectory("iac-failure"));
+
+        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
+             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
+             MockedStatic<TelemetryService> telemetry = mockStatic(TelemetryService.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class, (mock, context) ->
+                     when(mock.hasIgnoredEntries(any())).thenReturn(false))) {
+            utils.when(() -> DevAssistUtils.getFileContent(psiFile)).thenReturn("resource");
+            utils.when(DevAssistUtils::getContainerTool).thenReturn("docker");
+            utils.when(() -> DevAssistUtils.getFileExtension(psiFile)).thenReturn("tf");
+            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any())).thenReturn("");
+            CxWrapper wrapper = mock(CxWrapper.class);
+            when(wrapper.iacRealtimeScan(anyString(), anyString(), anyString(), any()))
+                    .thenThrow(new com.checkmarx.ast.wrapper.CxException(1, "container engine is not running"));
+            factory.when(CxWrapperFactory::build).thenReturn(wrapper);
+
+            assertNull(testService.scan(psiFile, "/repo/main.tf"));
+
+            telemetry.verify(() -> TelemetryService.logScanFailure(eq(ScanEngine.IAC), eq("/repo/main.tf"), any(Throwable.class)));
+            telemetry.verify(() -> TelemetryService.logScanResults(any(), any(), any()), never());
+        }
+    }
 }
-
-

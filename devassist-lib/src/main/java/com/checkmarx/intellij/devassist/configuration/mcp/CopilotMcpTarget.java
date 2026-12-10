@@ -12,9 +12,25 @@ public final class CopilotMcpTarget implements McpAgentTarget {
         return McpSettingsInjector.installForCopilot(credential);
     }
 
+    /** Copilot for JetBrains runs the MCP OAuth flow itself. */
+    @Override
+    public boolean supportsOAuth() {
+        return true;
+    }
+
+    @Override
+    public boolean installOAuth(String credential) throws Exception {
+        return McpSettingsInjector.installForCopilotOAuth(credential);
+    }
+
     @Override
     public boolean uninstall() throws Exception {
         return McpSettingsInjector.uninstallFromCopilot();
+    }
+
+    @Override
+    public boolean uninstallTokenEntry() throws Exception {
+        return McpSettingsInjector.uninstallTokenEntryFromCopilot();
     }
 
     @Override
