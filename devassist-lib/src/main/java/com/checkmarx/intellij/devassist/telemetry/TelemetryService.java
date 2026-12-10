@@ -49,11 +49,11 @@ public final class TelemetryService {
     private static final String AI_PROVIDER = AI_PROVIDER_COPILOT;
 
     // Engine Names
-    private static final String ENGINE_OSS = "Oss";
-    private static final String ENGINE_SECRETS = "Secrets";
-    private static final String ENGINE_IAC = "IaC";
-    private static final String ENGINE_ASCA = "Asca";
-    private static final String ENGINE_CONTAINERS = "Containers";
+    private static final String ENGINE_OSS = "oss";
+    private static final String ENGINE_SECRETS = "secrets";
+    private static final String ENGINE_IAC = "iac";
+    private static final String ENGINE_ASCA = "asca";
+    private static final String ENGINE_CONTAINERS = "containers";
 
     private static final String THREAD_NAME = "Checkmarx-Telemetry";
     private static final int MAX_QUEUED_EVENTS = 200;
@@ -218,7 +218,7 @@ public final class TelemetryService {
 
         LOGGER.debug(format("Telemetry: Logging scan results for %s - total issues: %d", engineName, severities.size()));
         sendAsync(() -> TelemetryEventFactory.scanEvent(engineName, severities, RepositoryUrlResolver.resolve(filePath)),
-                wrapper -> sendLegacyScan(wrapper, engineName, severities));
+                wrapper -> sendLegacyScan(wrapper, legacyEngineName(engineName), severities));
     }
 
     public static void logScanFailure(ScanEngine scanEngine, String filePath, Throwable error) {
@@ -269,7 +269,7 @@ public final class TelemetryService {
         String vulnerabilityId = getVulnerabilityId(scanIssue);
         sendAsync(() -> TelemetryEventFactory.remediationEvent(engine, analyticsSeverity(scanIssue), provider, vulnerabilityId, failureReason,
                         RepositoryUrlResolver.resolve(scanIssue.getFilePath()), SUB_TYPE_FIX_WITH_AI_CHAT),
-                wrapper -> wrapper.telemetryAIEvent(provider, "", TYPE_CLICK, SUB_TYPE_FIX_WITH_AI_CHAT, engine, severity, "", "", 0));
+                wrapper -> wrapper.telemetryAIEvent(provider, "", TYPE_CLICK, SUB_TYPE_FIX_WITH_AI_CHAT, legacyEngineName(engine), severity, "", "", 0));
     }
 
     /**
@@ -290,7 +290,7 @@ public final class TelemetryService {
         String vulnerabilityId = getVulnerabilityId(scanIssue);
         sendAsync(() -> TelemetryEventFactory.clickEvent(actionSubType, engine, analyticsSeverity(scanIssue), provider,
                         vulnerabilityId, RepositoryUrlResolver.resolve(scanIssue.getFilePath())),
-                wrapper -> wrapper.telemetryAIEvent(provider, "", TYPE_CLICK, actionSubType, engine, severity, "", "", 0));
+                wrapper -> wrapper.telemetryAIEvent(provider, "", TYPE_CLICK, actionSubType, legacyEngineName(engine), severity, "", "", 0));
     }
 
     /**
@@ -464,6 +464,16 @@ public final class TelemetryService {
             default:
                 return ENGINE_OSS; // default fallback
         }
+    }
+
+    /**
+     * The realtime-scanner still reads the previous names (iac, secrets) when an old CLI sends the per-severity format.
+     */
+    private static String legacyEngineName(String engine) {
+        if (ENGINE_IAC.equals(engine)) {
+            return "IaC";
+        }
+        return ENGINE_SECRETS.equals(engine) ? "Secrets" : engine;
     }
 
     /**
