@@ -106,6 +106,7 @@ jobs:
         run: |
           ./gradlew :plugin-checkmarx-ast:test --tests "com.checkmarx.intellij.ast.test.unit*" \
                     :devassist-lib:test --tests "com.checkmarx.intellij.devassist.test*" \
+                                        --tests "com.checkmarx.intellij.devassist.configuration.mcp*" \
                     :plugin-checkmarx-devassist:test --tests "com.checkmarx.intellij.cxdevassist.test*" \
                     :plugin-checkmarx-ast:jacocoTestReport \
                     :devassist-lib:jacocoTestReport \
@@ -158,6 +159,7 @@ jobs:
         id: test_results
         run: |
           ./gradlew :plugin-checkmarx-ast:test --tests "com.checkmarx.intellij.ast.test.integration.standard*" \
+                                                --tests "com.checkmarx.intellij.devassist.configuration.mcp*" \
                     :plugin-checkmarx-ast:jacocoTestReport \
                     -PjacocoTask=integration
 
