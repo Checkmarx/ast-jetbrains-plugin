@@ -124,18 +124,18 @@ public final class CopilotIntegration {
 
         /**
          * Maximum time to poll for the real send control (send button/action) to
-         * appear and become enabled after the prompt text is set (default: 10000ms).
+         * appear and become enabled after the prompt text is set (default: 2000ms).
          * The same bounded budget is used separately for insertion and submission
-         * acknowledgement. It is not multiplied on cold startup.
+         * acknowledgement. Polling returns as soon as the condition is met.
          * Copilot enables/creates its send control reactively in response to the
          * text change, on its own async dispatch, so it can legitimately not
          * exist yet in the same EDT frame as the {@code setText()} call.
          */
-        static final int SEND_CONTROL_MAX_WAIT_MS = Integer.getInteger("cx.copilot.delay.poll.send", 10000);
+        static final int SEND_CONTROL_MAX_WAIT_MS = Integer.getInteger("cx.copilot.delay.poll.send", 2000);
 
         /**
          * Multiplier applied to {@link #COPILOT_OPEN_DELAY_MS}, {@link #AGENT_MODE_DELAY_MS},
-         * {@link #INPUT_FIELD_MAX_WAIT_MS} the very first
+         * {@link #INPUT_FIELD_MAX_WAIT_MS} and {@link #SEND_CONTROL_MAX_WAIT_MS} the very first
          * time the Copilot tool window is shown in this IDE session (default: 3x).
          */
         static final int COLD_START_MULTIPLIER = Integer.getInteger("cx.copilot.delay.coldStartMultiplier", 3);
@@ -399,11 +399,11 @@ public final class CopilotIntegration {
                 Thread.currentThread().interrupt();
                 LOGGER.warn("CxFix: Automation interrupted", e);
                 result = ChatIntegrationResult.notAvailable(
-                        "Operation was interrupted. Check Copilot Chat before retrying; submission may be incomplete.");
+                        "Operation was interrupted. The fix prompt is in your clipboard - please paste manually.");
             } catch (Exception e) {
                 LOGGER.warn("CxFix: Automation error: " + e.getMessage());
                 result = ChatIntegrationResult.notAvailable(
-                        "Automation encountered an error. Check Copilot Chat before retrying; submission could not be confirmed.");
+                        "Automation encountered an error. The fix prompt is in your clipboard - please paste manually.");
             }
 
             notifyCallback(callback, result);
@@ -439,7 +439,9 @@ public final class CopilotIntegration {
         int inputFieldMaxWaitMs = coldStart
                 ? Timing.INPUT_FIELD_MAX_WAIT_MS * Timing.COLD_START_MULTIPLIER
                 : Timing.INPUT_FIELD_MAX_WAIT_MS;
-        int sendControlMaxWaitMs = Timing.SEND_CONTROL_MAX_WAIT_MS;
+        int sendControlMaxWaitMs = coldStart
+                ? Timing.SEND_CONTROL_MAX_WAIT_MS * Timing.COLD_START_MULTIPLIER
+                : Timing.SEND_CONTROL_MAX_WAIT_MS;
         int newChatSessionMaxWaitMs = coldStart
                 ? Timing.NEW_CHAT_SESSION_MAX_WAIT_MS * Timing.COLD_START_MULTIPLIER
                 : Timing.NEW_CHAT_SESSION_MAX_WAIT_MS;
