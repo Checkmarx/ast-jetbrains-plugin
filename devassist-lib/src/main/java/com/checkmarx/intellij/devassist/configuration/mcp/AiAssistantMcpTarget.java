@@ -20,6 +20,8 @@ public final class AiAssistantMcpTarget implements McpAgentTarget {
         return McpSettingsInjector.uninstallFromAiAssistant();
     }
 
+    // supportsOAuth() stays false: AI Assistant's MCP client only supports static request headers.
+
     @Override
     public Path getConfigPath() {
         return McpSettingsInjector.getAiAssistantMcpJsonPath();

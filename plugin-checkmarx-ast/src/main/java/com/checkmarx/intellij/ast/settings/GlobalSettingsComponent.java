@@ -16,7 +16,8 @@ import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.InputValidator;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
-import com.checkmarx.intellij.devassist.aiagents.AiAgentLoginResolver;
+import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
+import com.checkmarx.intellij.devassist.aiagents.McpSignInSetup;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
 import com.checkmarx.intellij.devassist.utils.DevAssistConstants;
 import com.intellij.ide.DataManager;
@@ -141,7 +142,7 @@ public class GlobalSettingsComponent implements SettingsComponent {
         state.setBaseUrl(!StringUtils.isBlank(baseUrl) ? baseUrl.trim() : SETTINGS_STATE.getBaseUrl());
         state.setTenant(!StringUtils.isBlank(tenant) ? tenant.trim() : SETTINGS_STATE.getTenant());
 
-        SETTINGS_STATE.apply(state);
+        McpSettingsSave.applyWholeState(SETTINGS_STATE, state);
         SENSITIVE_SETTINGS_STATE.apply(state, getSensitiveStateFromFields());
         messageBus.syncPublisher(SettingsListener.SETTINGS_APPLIED).settingsApplied();
     }
@@ -249,6 +250,10 @@ public class GlobalSettingsComponent implements SettingsComponent {
             state.setIacRealtime(SETTINGS_STATE.isIacRealtime());
             state.setContainersTool(SETTINGS_STATE.getContainersTool());
             state.setAiAgent(SETTINGS_STATE.getAiAgent());
+            state.setAiAgentChosenBeforeLogin(SETTINGS_STATE.isAiAgentChosenBeforeLogin());
+            state.setMcpAuthMode(SETTINGS_STATE.getMcpAuthMode());
+            state.setMcpPendingCleanupAgent(SETTINGS_STATE.getMcpPendingCleanupAgent());
+            state.setMcpPendingCleanupId(SETTINGS_STATE.getMcpPendingCleanupId());
 
             // MCP and dialog state
             state.setWelcomeShown(SETTINGS_STATE.isWelcomeShown());
@@ -358,6 +363,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
      * @param credential The credential to use for MCP installation (API key or refresh token)
      */
     private void completeAuthenticationSetup(String credential) {
+        // Startup work begun before this sign-in can no longer schedule installs
+        long mcpSession = AiAgent.beginMcpSession();
         // Check MCP server status using current authentication credentials
         boolean mcpServerEnabled = false;
         try {
@@ -386,8 +393,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             // First time checking MCP status (new user or plugin upgrade scenario)
             if (mcpServerEnabled) {
                 autoEnableAllRealtimeScanners(); // Enable scanners with preference detection
-                agentResolution = AiAgentLoginResolver.resolve(project, SETTINGS_STATE);
-                installMcpAsync(credential);
+                agentResolution = McpSignInSetup.resolveAndInstall(project, SETTINGS_STATE, credential, mcpSession,
+                        result -> McpSignInSetup.notifyResult(project, result));
             } else {
                 disableAllRealtimeScanners(); // Disable scanners while preserving preferences
             }
@@ -397,8 +404,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             if (mcpServerEnabled) {
                 LOGGER.debug("[Auth] MCP re-enabled - restoring user preferences");
                 autoEnableAllRealtimeScanners(); // Restore user preferences
-                agentResolution = AiAgentLoginResolver.resolve(project, SETTINGS_STATE);
-                installMcpAsync(credential);
+                agentResolution = McpSignInSetup.resolveAndInstall(project, SETTINGS_STATE, credential, mcpSession,
+                        result -> McpSignInSetup.notifyResult(project, result));
             } else {
                 LOGGER.debug("[Auth] MCP disabled - preserving user preferences and disabling scanners");
                 disableAllRealtimeScanners(); // Preserve preferences before disabling
@@ -406,50 +413,14 @@ public class GlobalSettingsComponent implements SettingsComponent {
         } else {
             // MCP status unchanged - preserve existing scanner settings and user preferences
             if (mcpServerEnabled) {
-                agentResolution = AiAgentLoginResolver.resolve(project, SETTINGS_STATE);
-                installMcpAsync(credential); // Ensure MCP config is up to date
+                agentResolution = McpSignInSetup.resolveAndInstall(project, SETTINGS_STATE, credential, mcpSession,
+                        result -> McpSignInSetup.notifyResult(project, result));
                 LOGGER.debug("[Auth] MCP unchanged (enabled) - user preferences preserved");
             } else {
                 LOGGER.debug("[Auth] MCP unchanged (disabled) - user preferences preserved");
             }
         }
         showWelcomeDialog(mcpServerEnabled, agentResolution);
-    }
-
-    private void installMcpAsync(String credential) {
-        AiAgent agent = AiAgent.fromSettingsValue(SETTINGS_STATE.getAiAgent());
-        CompletableFuture.supplyAsync(() -> {
-            try {
-                // Returns Boolean.TRUE if MCP modified, Boolean.FALSE if already up-to-date
-                return agent.mcpTarget().install(credential);
-            } catch (Exception ex) {
-                return ex;
-            }
-        }).thenAccept(result -> SwingUtilities.invokeLater(() -> {
-            if (result instanceof Exception) {
-                Utils.showNotification(
-                        Bundle.message(Resource.MCP_NOTIFICATION_TITLE),
-                        Bundle.message(Resource.MCP_INSTALL_ERROR),
-                        NotificationType.ERROR,
-                        project, false,""
-                );
-                LOGGER.warn("MCP install error", (Exception) result);
-            } else if (Boolean.TRUE.equals(result)) {
-                Utils.showNotification(
-                        Bundle.message(Resource.MCP_NOTIFICATION_TITLE),
-                        Bundle.message(Resource.MCP_CONFIG_SAVED),
-                        NotificationType.INFORMATION,
-                        project,false,""
-                );
-            } else if (Boolean.FALSE.equals(result)) {
-                Utils.showNotification(
-                        Bundle.message(Resource.MCP_NOTIFICATION_TITLE),
-                        Bundle.message(Resource.MCP_CONFIG_UP_TO_DATE),
-                        NotificationType.INFORMATION,
-                        project,false,""
-                );
-            }
-        }));
     }
 
     /**
@@ -811,8 +782,9 @@ public class GlobalSettingsComponent implements SettingsComponent {
                 setLogoutState();
                 notifyLogout();
 
-                // Remove the Checkmarx MCP entry from every known agent
-                CompletableFuture.runAsync(() -> AiAgent.uninstallFromAllAgents(LOGGER, "on logout"));
+                // As in VS Code: remove Token Based MCP entries, keep OAuth ones. Issued now so an
+                // install scheduled before logout can't recreate a token entry
+                AiAgent.logoutFromAllAgentsInBackground(LOGGER, "on logout");
             }
             // else: Do nothing (user clicked Cancel)
         });
@@ -846,24 +818,7 @@ public class GlobalSettingsComponent implements SettingsComponent {
         additionalParametersField.setText("");
         apply();
         updateConnectButtonState(); // Ensure the Connect button state is updated
-
-        // Close the Settings dialog to force rebuild of the settings tree
-        // This ensures the CxOne Assist sub-panel disappears immediately after logout
-        closeSettingsDialog();
-    }
-
-    /**
-     * Closes the Settings dialog if currently open.
-     * This forces IntelliJ to rebuild the settings tree on next open,
-     * ensuring conditional configurables (like CxOne Assist) are re-evaluated.
-     */
-    private void closeSettingsDialog() {
-        SwingUtilities.invokeLater(() -> {
-            Window dialog = SwingUtilities.getWindowAncestor(mainPanel);
-            if (dialog != null) {
-                dialog.dispose();
-            }
-        });
+        // Settings dialog stays open: the CxOne Assist page is available signed out too
     }
 
     // Setting state after session expired.
@@ -890,8 +845,7 @@ public class GlobalSettingsComponent implements SettingsComponent {
 
 
     private boolean shouldShowAssistLink() {
-        return SETTINGS_STATE.isAuthenticated()
-                && (SETTINGS_STATE.isOneAssistLicenseEnabled() || SETTINGS_STATE.isDevAssistLicenseEnabled());
+        return CxOneAssistConfigurableProvider.isAvailable(SETTINGS_STATE);
     }
 
     private void updateAssistLinkVisibility() {
