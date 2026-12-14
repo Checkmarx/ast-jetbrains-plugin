@@ -199,7 +199,8 @@ public class SecretsScannerService extends BaseScannerService<SecretsRealtimeRes
             }
 
             LOGGER.debug("Secrets scanner: starting scan - " + uri);
-            SecretsRealtimeResults scanResults = CxWrapperFactory.build().secretsRealtimeScan(tempFilePath.get(), DevAssistUtils.getIgnoreFilePath(file.getProject()));
+            SecretsRealtimeResults scanResults = CxWrapperFactory.build().secretsRealtimeScan(tempFilePath.get(),
+                    DevAssistUtils.getIgnoreFilePath(file.getProject()), DevAssistUtils.getSeverityThreshold());
 
             if (scanResults == null) {
                 LOGGER.debug("Secrets scanner: no results returned - " + uri);
@@ -222,7 +223,7 @@ public class SecretsScannerService extends BaseScannerService<SecretsRealtimeRes
             updateIgnoredFileDataOnLatestResult(tempFilePath.get(), file.getProject(), uri);
             return scanResultAdaptor;
         } catch (IOException | CxException | InterruptedException e) {
-            LOGGER.debug("Secrets scanner: scan error", e);
+            LOGGER.warn(this.config.getErrorMessage(), e);
         } finally {
             LOGGER.debug("Secrets scanner: cleaning up temp folder");
             deleteTempFolder(tempSubFolder);
@@ -246,6 +247,7 @@ public class SecretsScannerService extends BaseScannerService<SecretsRealtimeRes
             IgnoreManager ignoreManager = new IgnoreManager(project);
             if (ignoreManager.hasIgnoredEntries(ScanEngine.SECRETS)) {
                 LOGGER.debug("SECRETS: Performing full scan to update line numbers for ignored packages");
+                // No threshold: ignore entries missing here get deleted
                 SecretsRealtimeResults fullScanResults = CxWrapperFactory.build().secretsRealtimeScan(tempFilePath, "");
                 if (fullScanResults != null) {
                     SecretsScanResultAdaptor fullScanResultAdaptor = new SecretsScanResultAdaptor(fullScanResults, filePath);

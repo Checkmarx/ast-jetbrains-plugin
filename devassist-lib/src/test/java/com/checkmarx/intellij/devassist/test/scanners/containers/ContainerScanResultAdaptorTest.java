@@ -97,7 +97,7 @@ public class ContainerScanResultAdaptorTest {
         when(results.getImages()).thenReturn(List.of(image));
         when(image.getImageName()).thenReturn("redis");
         when(image.getImageTag()).thenReturn("7");
-        when(image.getStatus()).thenReturn(Constants.MEDIUM_SEVERITY);
+        when(image.getStatus()).thenReturn(Constants.OK);
         when(image.getLocations()).thenReturn(null);
         when(image.getVulnerabilities()).thenReturn(null);
 

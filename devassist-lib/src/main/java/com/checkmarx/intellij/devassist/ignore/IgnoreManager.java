@@ -2,6 +2,8 @@ package com.checkmarx.intellij.devassist.ignore;
 
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.common.ScanResult;
@@ -32,6 +34,7 @@ import com.intellij.psi.PsiFile;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static com.checkmarx.intellij.devassist.utils.DevAssistConstants.QUICK_FIX;
 import static java.lang.String.format;
@@ -245,6 +248,14 @@ public final class IgnoreManager {
      */
     public List<IgnoreEntry> getIgnoredEntries() {
         return ignoreFileManager.getAllIgnoreEntries();
+    }
+
+    public List<IgnoreEntry> getVisibleIgnoredEntries() {
+        DevAssistSeverityThreshold threshold = DevAssistSeverityThreshold.fromValue(
+                GlobalSettingsState.getInstance().getDevAssistSeverityThreshold());
+        return getIgnoredEntries().stream()
+                .filter(entry -> threshold.includes(entry.getSeverity()))
+                .collect(Collectors.toList());
     }
 
     public String getIgnoreTempFilePath() {

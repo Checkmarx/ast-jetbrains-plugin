@@ -311,7 +311,7 @@ public class DevAssistIgnoredFindings extends SimpleToolWindowPanel implements D
 
     private void drawMainPanel() {
         removeAll();
-        List<IgnoreEntry> entries = new IgnoreManager(project).getIgnoredEntries();
+        List<IgnoreEntry> entries = new IgnoreManager(project).getVisibleIgnoredEntries();
 
         if (entries.isEmpty()) {
             drawEmptyStatePanel();
@@ -683,7 +683,7 @@ public class DevAssistIgnoredFindings extends SimpleToolWindowPanel implements D
         if (!Utils.isAuthenticated()) return;
 
         try {
-            List<IgnoreEntry> entries = new IgnoreManager(project).getIgnoredEntries();
+            List<IgnoreEntry> entries = new IgnoreManager(project).getVisibleIgnoredEntries();
             boolean wasEmpty = allEntries.isEmpty();
             boolean isNowEmpty = entries.isEmpty();
 

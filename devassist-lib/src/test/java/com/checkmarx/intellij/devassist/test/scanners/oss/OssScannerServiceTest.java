@@ -5,11 +5,15 @@ import com.checkmarx.ast.ossrealtime.OssRealtimeScanPackage;
 import com.checkmarx.ast.ossrealtime.OssRealtimeVulnerability;
 import com.checkmarx.ast.realtime.RealtimeLocation;
 import com.checkmarx.ast.wrapper.CxWrapper;
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.wrapper.CxWrapperFactory;
+import com.checkmarx.intellij.devassist.ignore.IgnoreManager;
 import com.checkmarx.intellij.devassist.scanners.oss.OssScanResultAdaptor;
 import com.checkmarx.intellij.devassist.scanners.oss.OssScannerService;
+import com.checkmarx.intellij.devassist.telemetry.TelemetryService;
 import com.checkmarx.intellij.devassist.utils.DevAssistUtils;
 import com.checkmarx.intellij.devassist.utils.ScanEngine;
+import com.intellij.openapi.project.Project;
 import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.DisplayName;
@@ -115,7 +119,7 @@ public class OssScannerServiceTest {
             CxWrapper wrapper = mock(CxWrapper.class);
             OssRealtimeResults realtimeResults = mock(OssRealtimeResults.class);
             when(realtimeResults.getPackages()).thenReturn(List.of());
-            when(wrapper.ossRealtimeScan(anyString(), anyString())).thenReturn(realtimeResults);
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenReturn(realtimeResults);
             factory.when(CxWrapperFactory::build).thenReturn(wrapper);
             com.checkmarx.intellij.devassist.common.ScanResult<?> result = service.scan(psi, temp.resolve("package.json").toString());
             assertNotNull(result);
@@ -152,11 +156,11 @@ public class OssScannerServiceTest {
             when(vul.getFixVersion()).thenReturn("2.0.0");
             when(pkg.getPackageName()).thenReturn("mypkg");
             when(pkg.getPackageVersion()).thenReturn("1.0.0");
-            when(pkg.getStatus()).thenReturn("CRITICAL");
+            when(pkg.getStatus()).thenReturn("HIGH");
             when(pkg.getVulnerabilities()).thenReturn(List.of(vul));
             when(pkg.getLocations()).thenReturn(List.of(loc));
             when(realtimeResults.getPackages()).thenReturn(List.of(pkg));
-            when(wrapper.ossRealtimeScan(anyString(), anyString())).thenReturn(realtimeResults);
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenReturn(realtimeResults);
             factory.when(CxWrapperFactory::build).thenReturn(wrapper);
             var result = service.scan(psi, temp.resolve("package.json").toString());
             assertNotNull(result);
@@ -165,7 +169,7 @@ public class OssScannerServiceTest {
             assertEquals("mypkg", issue.getTitle());
             assertEquals("1.0.0", issue.getPackageVersion());
             assertEquals(ScanEngine.OSS, issue.getScanEngine());
-            assertEquals("CRITICAL", issue.getSeverity());
+            assertEquals("HIGH", issue.getSeverity());
             assertEquals(1, issue.getVulnerabilities().size());
             assertEquals("CVE-123", issue.getVulnerabilities().get(0).getCve());
             assertEquals(1, issue.getLocations().size());
@@ -193,7 +197,7 @@ public class OssScannerServiceTest {
             CxWrapper wrapper = mock(CxWrapper.class);
             OssRealtimeResults realtimeResults = mock(OssRealtimeResults.class);
             when(realtimeResults.getPackages()).thenReturn(List.of());
-            when(wrapper.ossRealtimeScan(anyString(), anyString())).thenReturn(realtimeResults);
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenReturn(realtimeResults);
             factory.when(CxWrapperFactory::build).thenReturn(wrapper);
             service.scan(psi, parent.resolve("package.json").toString());
             assertTrue(Files.exists(forcedTemp.resolve("package-lock.json")), "Companion lock file should be copied to temp folder");
@@ -220,7 +224,7 @@ public class OssScannerServiceTest {
             CxWrapper wrapper = mock(CxWrapper.class);
             OssRealtimeResults realtimeResults = mock(OssRealtimeResults.class);
             when(realtimeResults.getPackages()).thenReturn(List.of());
-            when(wrapper.ossRealtimeScan(anyString(), anyString())).thenReturn(realtimeResults);
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenReturn(realtimeResults);
             factory.when(CxWrapperFactory::build).thenReturn(wrapper);
             service.scan(psi, parent.resolve("package.json").toString());
             assertTrue(Files.exists(forcedTemp.resolve("yarn.lock")), "Yarn lock file should be copied to temp folder");
@@ -248,7 +252,7 @@ public class OssScannerServiceTest {
             CxWrapper wrapper = mock(CxWrapper.class);
             OssRealtimeResults realtimeResults = mock(OssRealtimeResults.class);
             when(realtimeResults.getPackages()).thenReturn(List.of());
-            when(wrapper.ossRealtimeScan(anyString(), anyString())).thenReturn(realtimeResults);
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenReturn(realtimeResults);
             factory.when(CxWrapperFactory::build).thenReturn(wrapper);
             service.scan(psi, parent.resolve("package.json").toString());
             assertTrue(Files.exists(forcedTemp.resolve("package-lock.json")), "Package-lock.json should be copied to temp folder");
@@ -287,5 +291,54 @@ public class OssScannerServiceTest {
         when(results.getPackages()).thenReturn(List.of());
         OssScanResultAdaptor adaptor = new OssScanResultAdaptor(results,"");
         assertTrue(adaptor.getIssues().isEmpty());
+    }
+
+    private static final String IGNORE_FILE = "/project/.idea/.checkmarxIgnoredTempList";
+
+    private CxWrapper scanWithSeverityThreshold(String persistedThreshold, boolean hasIgnoredEntries) throws Exception {
+        Path temp = Files.createTempDirectory("oss-threshold");
+        OssScannerService service = spy(new TestableOssScannerService(temp));
+        PsiFile psi = mockPsiFile("package.json");
+        CxWrapper wrapper = mock(CxWrapper.class);
+        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
+             MockedStatic<GlobalSettingsState> settings = mockStatic(GlobalSettingsState.class);
+             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
+             MockedStatic<TelemetryService> telemetry = mockStatic(TelemetryService.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class,
+                     (mock, context) -> when(mock.hasIgnoredEntries(any())).thenReturn(hasIgnoredEntries))) {
+            utils.when(() -> DevAssistUtils.getFileContent(psi)).thenReturn("{ }\n");
+            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any(Project.class))).thenReturn(IGNORE_FILE);
+            utils.when(DevAssistUtils::getSeverityThreshold).thenCallRealMethod();
+            GlobalSettingsState state = mock(GlobalSettingsState.class);
+            when(state.getDevAssistSeverityThreshold()).thenReturn(persistedThreshold);
+            settings.when(GlobalSettingsState::getInstance).thenReturn(state);
+            OssRealtimeResults results = mock(OssRealtimeResults.class);
+            when(results.getPackages()).thenReturn(List.of());
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenReturn(results);
+            factory.when(CxWrapperFactory::build).thenReturn(wrapper);
+
+            assertNotNull(service.scan(psi, temp.resolve("package.json").toString()));
+        }
+        return wrapper;
+    }
+
+    @Test @DisplayName("scan_passesConfiguredSeverityThresholdLowercase")
+    void testScan_passesConfiguredSeverityThresholdLowercase() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("MEDIUM", false);
+        verify(wrapper).ossRealtimeScan(anyString(), eq(IGNORE_FILE), eq("medium"));
+    }
+
+    @Test @DisplayName("scan_severityThresholdMissing_passesHigh")
+    void testScan_severityThresholdMissing_passesHigh() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold(null, false);
+        verify(wrapper).ossRealtimeScan(anyString(), eq(IGNORE_FILE), eq("high"));
+    }
+
+    @Test @DisplayName("scan_ignoredEntries_fullScanRunsWithoutSeverityThreshold")
+    void testScan_ignoredEntries_fullScanRunsWithoutSeverityThreshold() throws Exception {
+        CxWrapper wrapper = scanWithSeverityThreshold("LOW", true);
+        verify(wrapper).ossRealtimeScan(anyString(), eq(IGNORE_FILE), eq("low"));
+        verify(wrapper).ossRealtimeScan(anyString(), eq(""));
+        verify(wrapper, never()).ossRealtimeScan(anyString(), eq(""), any());
     }
 }
