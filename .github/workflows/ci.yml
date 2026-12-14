@@ -14,10 +14,10 @@ env:
   CX_TEST_BRANCH: ${{ secrets.CX_TEST_BRANCH }}
   CX_TEST_PROJECT: ${{ secrets.CX_TEST_PROJECT }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  ECHO_LIBRARIES_ACCESS_KEY: ${{ secrets.ECHO_LIBRARIES_ACCESS_KEY }}
   CX_NOT_MATCH_TEST_PROJECT: ${{ secrets.CX_NOT_MATCH_TEST_PROJECT }}
   CX_NOT_MATCH_TEST_BRANCH: ${{ secrets.CX_NOT_MATCH_TEST_BRANCH }}
   CX_NOT_MATCH_TEST_SCAN_ID: ${{ secrets.CX_NOT_MATCH_TEST_SCAN_ID }}
-  ECHO_LIBRARIES_ACCESS_KEY: ${{ secrets.ECHO_LIBRARIES_ACCESS_KEY }}
 concurrency:
   group: ${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -25,6 +25,7 @@ jobs:
   testUI: # zizmor: ignore[anonymous-definition]
     permissions:
       contents: read
+      packages: read  # to download ast-cli-java-wrapper from GitHub Packages
     runs-on: cx-public-ubuntu-x64
     steps:
       # Check out current repository
@@ -84,6 +85,7 @@ jobs:
     name: Unit Tests
     permissions:
       contents: read
+      packages: read  # to download ast-cli-java-wrapper from GitHub Packages
     runs-on: cx-public-ubuntu-x64
     steps:
       # Check out current repository
@@ -137,6 +139,7 @@ jobs:
   testIntegration: # zizmor: ignore[anonymous-definition]
     permissions:
       contents: read
+      packages: read  # to download ast-cli-java-wrapper from GitHub Packages
     runs-on: cx-public-ubuntu-x64
     steps:
       # Check out current repository
