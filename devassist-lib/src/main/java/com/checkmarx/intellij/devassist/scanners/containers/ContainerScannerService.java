@@ -217,7 +217,8 @@ public class ContainerScannerService extends BaseScannerService<ContainersRealti
             if (Objects.nonNull(saveResult)) {
                 tempFilePath = saveResult.getLeft().toString();
                 LOGGER.info("Start Container Realtime Scan On File: " + uri);
-                ContainersRealtimeResults scanResults = CxWrapperFactory.build().containersRealtimeScan(tempFilePath, DevAssistUtils.getIgnoreFilePath(psiFile.getProject()));
+                ContainersRealtimeResults scanResults = CxWrapperFactory.build().containersRealtimeScan(tempFilePath,
+                        DevAssistUtils.getIgnoreFilePath(psiFile.getProject()), DevAssistUtils.getSeverityThreshold());
                 // Update line numbers for ignored container images if any exist
                 updateIgnoredFileDataOnLatestResult(tempFilePath, psiFile.getProject(), uri);
                 return new ContainerScanResultAdaptor(scanResults, fileType, uri);
@@ -250,6 +251,7 @@ public class ContainerScannerService extends BaseScannerService<ContainersRealti
             IgnoreManager ignoreManager = new IgnoreManager(project);
             if (ignoreManager.hasIgnoredEntries(ScanEngine.CONTAINERS)) {
                 LOGGER.debug("IaC: Performing full scan to update line numbers for ignored packages");
+                // No threshold: ignore entries missing here get deleted
                 ContainersRealtimeResults fullScanResults = CxWrapperFactory.build().containersRealtimeScan(tempFilePath, "");
                 if (fullScanResults != null) {
                     ContainerScanResultAdaptor fullScanResultAdaptor = new ContainerScanResultAdaptor(fullScanResults, fileType, filePath);
