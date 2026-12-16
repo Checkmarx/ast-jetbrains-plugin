@@ -4,8 +4,10 @@ import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
 import com.checkmarx.intellij.common.settings.SettingsComponent;
 import com.checkmarx.intellij.common.utils.Constants;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.options.ConfigurationException;
 import com.intellij.openapi.options.SearchableConfigurable;
+import com.intellij.openapi.util.Disposer;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -60,5 +62,14 @@ public class CxOneAssistConfigurable implements SearchableConfigurable {
             settingsComponent.reset();
         }
         SearchableConfigurable.super.reset();
+    }
+
+    /** Settings closed: stops the page's timers and settings listener, and queued UI work leaves it alone. */
+    @Override
+    public void disposeUIResources() {
+        if (settingsComponent instanceof Disposable) {
+            Disposer.dispose((Disposable) settingsComponent);
+        }
+        settingsComponent = null;
     }
 }

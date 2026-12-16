@@ -358,6 +358,7 @@ class GlobalSettingsStateTest {
         assertFalse(newState.isContainersRealtime());
         assertFalse(newState.isIacRealtime());
         assertEquals("docker", newState.getContainersTool());
+        assertEquals("HIGH", newState.getDevAssistSeverityThreshold());
         assertFalse(newState.isMcpEnabled());
         assertFalse(newState.isMcpStatusChecked());
         assertFalse(newState.isWelcomeShown());
@@ -577,5 +578,16 @@ class GlobalSettingsStateTest {
         assertTrue(globalSettingsState.isMcpEnabled());
         assertTrue(globalSettingsState.isMcpStatusChecked());
         assertTrue(globalSettingsState.isWelcomeShown());
+    }
+
+    @Test
+    void devAssistSeverityThreshold_defaultsToHighAndIsCopiedByLoadState() {
+        assertEquals(DevAssistSeverityThreshold.HIGH.name(), globalSettingsState.getDevAssistSeverityThreshold());
+
+        GlobalSettingsState stored = new GlobalSettingsState();
+        stored.setDevAssistSeverityThreshold(DevAssistSeverityThreshold.LOW.name());
+        globalSettingsState.loadState(stored);
+
+        assertEquals(DevAssistSeverityThreshold.LOW.name(), globalSettingsState.getDevAssistSeverityThreshold());
     }
 }

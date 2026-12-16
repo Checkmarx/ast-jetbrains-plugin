@@ -6,6 +6,7 @@ import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpInstallService;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.aiagents.copilot.CopilotIntegration;
 import com.intellij.openapi.project.Project;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import org.junit.jupiter.api.Test;
@@ -220,6 +221,43 @@ class McpInstallServiceTest {
     }
 
     @Test
+    void runActivity_ExplicitlySelectedCopilotMissing_PreservesPendingSwitch() throws Exception {
+        McpInstallService service = createInstance();
+        GlobalSettingsState state = new GlobalSettingsState();
+        state.setAuthenticated(true);
+        state.setApiKeyEnabled(true);
+        state.setAiAgent("GITHUB_COPILOT");
+        state.setAiAgentChosenBeforeLogin(true);
+        state.setMcpAuthMode("OAUTH");
+        state.setMcpPendingCleanupAgent("JETBRAINS_AI_ASSISTANT");
+        state.setMcpPendingCleanupId("pending");
+        GlobalSettingsSensitiveState sensitive = mock(GlobalSettingsSensitiveState.class);
+        when(sensitive.getApiKey()).thenReturn("test-credential");
+        ExecutorService exec = directExecutor();
+
+        try (MockedStatic<GlobalSettingsState> gsStatic = mockStatic(GlobalSettingsState.class);
+             MockedStatic<GlobalSettingsSensitiveState> gssStatic = mockStatic(GlobalSettingsSensitiveState.class);
+             MockedStatic<TenantSetting> tenantStatic = mockStatic(TenantSetting.class);
+             MockedStatic<AppExecutorUtil> execStatic = mockStatic(AppExecutorUtil.class);
+             MockedStatic<CopilotIntegration> copilotStatic = mockStatic(CopilotIntegration.class);
+             MockedStatic<McpSettingsInjector> injStatic = mockStatic(McpSettingsInjector.class)) {
+            gsStatic.when(GlobalSettingsState::getInstance).thenReturn(state);
+            gssStatic.when(GlobalSettingsSensitiveState::getInstance).thenReturn(sensitive);
+            tenantStatic.when(() -> TenantSetting.isAiMcpServerEnabled(state, sensitive)).thenReturn(true);
+            execStatic.when(AppExecutorUtil::getAppExecutorService).thenReturn(exec);
+            copilotStatic.when(() -> CopilotIntegration.isCopilotAvailable(mockProject)).thenReturn(false);
+
+            service.runActivity(mockProject);
+
+            injStatic.verifyNoInteractions();
+            assertEquals("GITHUB_COPILOT", state.getAiAgent());
+            assertEquals("OAUTH", state.getMcpAuthMode());
+            assertEquals("JETBRAINS_AI_ASSISTANT", state.getMcpPendingCleanupAgent());
+            assertEquals("pending", state.getMcpPendingCleanupId());
+        }
+    }
+
+    @Test
     void runActivity_apiKeyEnabled_usesApiKey() throws Exception {
         McpInstallService service = createInstance();
         ExecutorService exec = directExecutor();
@@ -237,12 +275,42 @@ class McpInstallServiceTest {
             tenantStatic.when(() -> TenantSetting.isAiMcpServerEnabled(mockState, mockSensitive)).thenReturn(true);
             when(mockState.isApiKeyEnabled()).thenReturn(true);
             when(mockSensitive.getApiKey()).thenReturn("api-key-123");
+            when(mockState.getMcpAuthMode()).thenReturn("TOKEN");
             execStatic.when(AppExecutorUtil::getAppExecutorService).thenReturn(exec);
             injStatic.when(() -> McpSettingsInjector.installForCopilot("api-key-123")).thenReturn(true);
 
             service.runActivity(mockProject);
 
             injStatic.verify(() -> McpSettingsInjector.installForCopilot("api-key-123"));
+        }
+    }
+
+    @Test
+    void runActivity_noPersistedAuthMode_defaultsToCopilotOAuth() throws Exception {
+        McpInstallService service = createInstance();
+        ExecutorService exec = directExecutor();
+        try (MockedStatic<GlobalSettingsState> gsStatic = mockStatic(GlobalSettingsState.class);
+             MockedStatic<GlobalSettingsSensitiveState> gssStatic = mockStatic(GlobalSettingsSensitiveState.class);
+             MockedStatic<TenantSetting> tenantStatic = mockStatic(TenantSetting.class);
+             MockedStatic<AppExecutorUtil> execStatic = mockStatic(AppExecutorUtil.class);
+             MockedStatic<McpSettingsInjector> injStatic = mockStatic(McpSettingsInjector.class)) {
+
+            GlobalSettingsState mockState = mock(GlobalSettingsState.class);
+            GlobalSettingsSensitiveState mockSensitive = mock(GlobalSettingsSensitiveState.class);
+            gsStatic.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            gssStatic.when(GlobalSettingsSensitiveState::getInstance).thenReturn(mockSensitive);
+            when(mockState.isAuthenticated()).thenReturn(true);
+            tenantStatic.when(() -> TenantSetting.isAiMcpServerEnabled(mockState, mockSensitive)).thenReturn(true);
+            when(mockState.isApiKeyEnabled()).thenReturn(true);
+            when(mockSensitive.getApiKey()).thenReturn("api-key-123");
+            when(mockState.getMcpAuthMode()).thenReturn("");
+            execStatic.when(AppExecutorUtil::getAppExecutorService).thenReturn(exec);
+            injStatic.when(() -> McpSettingsInjector.installForCopilotOAuth("api-key-123")).thenReturn(true);
+
+            service.runActivity(mockProject);
+
+            injStatic.verify(() -> McpSettingsInjector.installForCopilotOAuth("api-key-123"));
+            injStatic.verify(() -> McpSettingsInjector.installForCopilot(anyString()), never());
         }
     }
 }

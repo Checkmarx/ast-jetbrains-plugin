@@ -1,5 +1,6 @@
 package com.checkmarx.intellij.devassist.test.problems;
 
+import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.utils.SeverityLevel;
 import com.checkmarx.intellij.devassist.ignore.IgnoreEntry;
 import com.checkmarx.intellij.devassist.ignore.IgnoreFileManager;
@@ -633,6 +634,7 @@ public class ProblemDecoratorTest {
         entry.setFiles(refs);
 
         try (MockedStatic<ApplicationManager> appMock = mockStatic(ApplicationManager.class);
+             MockedStatic<GlobalSettingsState> gsMock = mockStatic(GlobalSettingsState.class);
              MockedStatic<IgnoreFileManager> ifmMock = mockStatic(IgnoreFileManager.class);
              MockedStatic<ProblemHolderService> phsMock = mockStatic(ProblemHolderService.class);
              MockedStatic<FileEditorManager> femMock = mockStatic(FileEditorManager.class);
@@ -642,6 +644,7 @@ public class ProblemDecoratorTest {
             appMock.when(ApplicationManager::getApplication).thenReturn(app);
             doAnswer(inv -> { ((Runnable) inv.getArgument(0)).run(); return null; })
                     .when(app).invokeLater(any(Runnable.class), any(ModalityState.class));
+            gsMock.when(GlobalSettingsState::getInstance).thenReturn(mock(GlobalSettingsState.class));
 
             IgnoreFileManager mockIfm = mock(IgnoreFileManager.class);
             ifmMock.when(() -> IgnoreFileManager.getInstance(project)).thenReturn(mockIfm);
@@ -671,6 +674,44 @@ public class ProblemDecoratorTest {
             decorator.decorateUIForIgnoredVulnerability(project, psiFile, Collections.emptyList());
 
             verify(markupModel).addLineHighlighter(eq(4), anyInt(), any());
+        }
+    }
+
+    @Test
+    @DisplayName("decorateUIForIgnoredVulnerability: entry below the severity threshold adds no gutter icon")
+    void decorateUIForIgnoredVulnerability_entryBelowSeverityThreshold_skipsGutterIcon() {
+        Project project = mock(Project.class);
+        PsiFile psiFile = mock(PsiFile.class);
+        when(psiFile.getName()).thenReturn("File.java");
+
+        IgnoreEntry entry = new IgnoreEntry();
+        entry.setSeverity("Medium");
+        List<IgnoreEntry.FileReference> refs = new ArrayList<>();
+        refs.add(new IgnoreEntry.FileReference("src/File.java", true, 5, "some-code"));
+        entry.setFiles(refs);
+
+        try (MockedStatic<ApplicationManager> appMock = mockStatic(ApplicationManager.class);
+             MockedStatic<GlobalSettingsState> gsMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<IgnoreFileManager> ifmMock = mockStatic(IgnoreFileManager.class);
+             MockedStatic<ProblemHolderService> phsMock = mockStatic(ProblemHolderService.class);
+             MockedStatic<FileEditorManager> femMock = mockStatic(FileEditorManager.class)) {
+
+            Application app = mock(Application.class);
+            appMock.when(ApplicationManager::getApplication).thenReturn(app);
+            doAnswer(inv -> { ((Runnable) inv.getArgument(0)).run(); return null; })
+                    .when(app).invokeLater(any(Runnable.class), any(ModalityState.class));
+            GlobalSettingsState state = mock(GlobalSettingsState.class);
+            when(state.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+            gsMock.when(GlobalSettingsState::getInstance).thenReturn(state);
+
+            IgnoreFileManager mockIfm = mock(IgnoreFileManager.class);
+            ifmMock.when(() -> IgnoreFileManager.getInstance(project)).thenReturn(mockIfm);
+            when(mockIfm.getAllIgnoreEntries()).thenReturn(List.of(entry));
+            phsMock.when(() -> ProblemHolderService.getInstance(project)).thenReturn(mock(ProblemHolderService.class));
+
+            decorator.decorateUIForIgnoredVulnerability(project, psiFile, Collections.emptyList());
+
+            femMock.verify(() -> FileEditorManager.getInstance(project), never());
         }
     }
 

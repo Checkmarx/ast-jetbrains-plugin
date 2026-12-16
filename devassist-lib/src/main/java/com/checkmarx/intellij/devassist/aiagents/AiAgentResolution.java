@@ -19,4 +19,11 @@ public class AiAgentResolution {
 
     @Nullable
     private final String noticeTitle;
+
+    /** True when the agent chosen before login isn't installed; existing MCP entries are left as they are. */
+    private final boolean mcpSetupSkipped;
+
+    public AiAgentResolution(AiAgent agent, @Nullable String noticeMessage, @Nullable String noticeTitle) {
+        this(agent, noticeMessage, noticeTitle, false);
+    }
 }
