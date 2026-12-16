@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Java wrapper version (e.g. 2.4.34). Leave empty for the latest on Maven Central.'
+        description: 'Java wrapper version (e.g. 2.4.34). Leave empty for the latest on GitHub Packages.'
         required: false
         default: ''
   repository_dispatch:
@@ -24,6 +24,7 @@ jobs:
     environment: release-automation
     permissions:
       contents: read  # for actions/checkout; the branch push and the PR use the GitHub App token
+      packages: read  # to read the latest ast-cli-java-wrapper version from GitHub Packages
       id-token: write  # for configure-aws-credentials to assume the AWS role via OIDC
     steps:
       - name: Checkout
@@ -35,11 +36,12 @@ jobs:
         id: java-wrapper
         env:
           VERSION_INPUT: ${{ github.event.inputs.version || github.event.client_payload.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${VERSION_INPUT}" ]; then
             release_tag="${VERSION_INPUT#v}"
           else
-            release_tag=$(curl -fsS "https://repo1.maven.org/maven2/com/checkmarx/ast/ast-cli-java-wrapper/maven-metadata.xml" | grep -oPm1 "(?<=<latest>)[^<]+")
+            release_tag=$(curl -fsS -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" "https://maven.pkg.github.com/Checkmarx/ast-cli-java-wrapper/com/checkmarx/ast/ast-cli-java-wrapper/maven-metadata.xml" | grep -oPm1 "(?<=<latest>)[^<]+")
           fi
           if ! [[ "${release_tag}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Invalid Java wrapper version: ${release_tag}"
