@@ -293,6 +293,31 @@ public class OssScannerServiceTest {
         assertTrue(adaptor.getIssues().isEmpty());
     }
 
+    @Test @DisplayName("scan_cliException_sendsFailedScanEvent")
+    void testScan_cliException_sendsFailedScanEvent() throws Exception {
+        Path temp = Files.createTempDirectory("oss-failure");
+        OssScannerService service = spy(new TestableOssScannerService(temp));
+        PsiFile psi = mockPsiFile("package.json");
+        doReturn(true).when(service).shouldScanFile("package.json", psi);
+        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
+             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
+             MockedStatic<com.checkmarx.intellij.devassist.telemetry.TelemetryService> telemetry = mockStatic(com.checkmarx.intellij.devassist.telemetry.TelemetryService.class);
+             MockedConstruction<IgnoreManager> ignoreMgr = mockConstruction(IgnoreManager.class,
+                     (mock, context) -> when(mock.hasIgnoredEntries(any())).thenReturn(false))) {
+            utils.when(() -> DevAssistUtils.getFileContent(psi)).thenReturn("{ }");
+            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any(com.intellij.openapi.project.Project.class))).thenReturn("");
+            CxWrapper wrapper = mock(CxWrapper.class);
+            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenThrow(new com.checkmarx.ast.wrapper.CxException(1, "oss failed"));
+            factory.when(CxWrapperFactory::build).thenReturn(wrapper);
+            String uri = temp.resolve("package.json").toString();
+
+            assertNull(service.scan(psi, uri));
+
+            telemetry.verify(() -> com.checkmarx.intellij.devassist.telemetry.TelemetryService.logScanFailure(eq(ScanEngine.OSS), eq(uri), any(Throwable.class)));
+            telemetry.verify(() -> com.checkmarx.intellij.devassist.telemetry.TelemetryService.logScanResults(any(), any(), any()), never());
+        }
+    }
+
     private static final String IGNORE_FILE = "/project/.idea/.checkmarxIgnoredTempList";
 
     private CxWrapper scanWithSeverityThreshold(String persistedThreshold, boolean hasIgnoredEntries) throws Exception {
@@ -340,28 +365,5 @@ public class OssScannerServiceTest {
         verify(wrapper).ossRealtimeScan(anyString(), eq(IGNORE_FILE), eq("low"));
         verify(wrapper).ossRealtimeScan(anyString(), eq(""));
         verify(wrapper, never()).ossRealtimeScan(anyString(), eq(""), any());
-    }
-
-    @Test @DisplayName("scan_cliException_sendsFailedScanEvent")
-    void testScan_cliException_sendsFailedScanEvent() throws Exception {
-        Path temp = Files.createTempDirectory("oss-failure");
-        OssScannerService service = spy(new TestableOssScannerService(temp));
-        PsiFile psi = mockPsiFile("package.json");
-        doReturn(true).when(service).shouldScanFile("package.json", psi);
-        try (MockedStatic<DevAssistUtils> utils = mockStatic(DevAssistUtils.class);
-             MockedStatic<CxWrapperFactory> factory = mockStatic(CxWrapperFactory.class);
-             MockedStatic<com.checkmarx.intellij.devassist.telemetry.TelemetryService> telemetry = mockStatic(com.checkmarx.intellij.devassist.telemetry.TelemetryService.class)) {
-            utils.when(() -> DevAssistUtils.getFileContent(psi)).thenReturn("{ }");
-            utils.when(() -> DevAssistUtils.getIgnoreFilePath(any(com.intellij.openapi.project.Project.class))).thenReturn("");
-            CxWrapper wrapper = mock(CxWrapper.class);
-            when(wrapper.ossRealtimeScan(anyString(), anyString(), any())).thenThrow(new com.checkmarx.ast.wrapper.CxException(1, "oss failed"));
-            factory.when(CxWrapperFactory::build).thenReturn(wrapper);
-            String uri = temp.resolve("package.json").toString();
-
-            assertNull(service.scan(psi, uri));
-
-            telemetry.verify(() -> com.checkmarx.intellij.devassist.telemetry.TelemetryService.logScanFailure(eq(ScanEngine.OSS), eq(uri), any(Throwable.class)));
-            telemetry.verify(() -> com.checkmarx.intellij.devassist.telemetry.TelemetryService.logScanResults(any(), any(), any()), never());
-        }
     }
 }

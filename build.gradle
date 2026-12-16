@@ -17,11 +17,27 @@ allprojects {
 
     repositories {
 
+        // ast-cli-java-wrapper is published to GitHub Packages. In CI, GITHUB_ACTOR / GITHUB_TOKEN are set automatically;
+        // locally, export GITHUB_ACTOR (your GitHub username) and GITHUB_TOKEN (a PAT with read:packages).
+        maven {
+            url = "https://maven.pkg.github.com/Checkmarx/ast-cli-java-wrapper"
+            credentials {
+                username = System.getenv('GITHUB_ACTOR') ?: ""
+                password = System.getenv('GITHUB_TOKEN') ?: ""
+            }
+            content {
+                includeGroup 'com.checkmarx.ast'
+            }
+        }
+        // All other dependencies come from Echo.
         maven {
             url = "https://maven.echohq.com"
             credentials {
                 username = ""
                 password = System.getenv('ECHO_LIBRARIES_ACCESS_KEY') ?: ""
+            }
+            content {
+                excludeGroup 'com.checkmarx.ast'
             }
         }
         maven {

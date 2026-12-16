@@ -43,6 +43,7 @@ The Checkmarx One JetBrains plugin enables you to import results from a Checkmar
     <li><a href="#prerequisites">Prerequisites</a></li>
     <li><a href="#Initial-Setup">Initial Setup</a></li>
     <li><a href="#usage">Usage</a></li>
+    <li><a href="#local-development-setup">Local Development Setup</a></li>
     <li><a href="#Contribution">Contributing</a></li>
     <li><a href="#license">License</a></li>
     <li><a href="#contact">Contact</a></li>
@@ -120,6 +121,116 @@ This extension also includes **​Checkmarx One Developer Assist**, an agentic A
 
 ## Feedback
 We’d love to hear your feedback! If you come across a bug or have a feature request, please let us know by submitting an issue in [GitHub Issues](https://github.com/Checkmarx/ast-jetbrains-plugin/issues).
+
+
+## Local Development Setup
+
+This guide covers the configuration a developer needs on their machine so that `./gradlew build` succeeds.
+
+### Where dependencies come from
+
+| Dependency | Repository | Credentials |
+|------------|-----------|-------------|
+| `com.checkmarx.ast:ast-cli-java-wrapper` | GitHub Packages — `https://maven.pkg.github.com/Checkmarx/ast-cli-java-wrapper` | GitHub username + PAT with `read:packages` |
+| Everything else | Echo — `https://maven.echohq.com` | `ECHO_LIBRARIES_ACCESS_KEY` |
+| IntelliJ Platform dependencies | `https://packages.jetbrains.team/maven/p/ij/intellij-dependencies` | none |
+
+The repositories are declared in the root `build.gradle` (`allprojects { repositories { ... } }`). Each one is restricted
+by group, so the wrapper is only ever resolved from GitHub Packages and never from Echo.
+
+### Prerequisites
+
+- Java 11 (Temurin or Zulu). Gradle itself may run on a newer JDK; the build compiles with `--release 11`.
+- IntelliJ IDEA (Community or Ultimate).
+- No separate Gradle install is needed. Use the wrapper (`./gradlew`).
+
+### 1. GitHub Packages credentials (for `ast-cli-java-wrapper`)
+
+1. Create a GitHub **personal access token (classic)** with the `read:packages` scope.
+2. If the Checkmarx org enforces SAML SSO, authorize the token for the **Checkmarx** organization
+   (GitHub -> Settings -> Developer settings -> Personal access tokens -> *Configure SSO*).
+3. Export it as environment variables. The build reads `GITHUB_ACTOR` (username) and `GITHUB_TOKEN` (the PAT).
+
+```bash
+# macOS / Linux / Git Bash
+export GITHUB_ACTOR=<your-github-username>
+export GITHUB_TOKEN=<your-PAT-with-read:packages>
+```
+
+```powershell
+# Windows PowerShell (current session)
+$env:GITHUB_ACTOR = "<your-github-username>"
+$env:GITHUB_TOKEN = "<your-PAT-with-read:packages>"
+
+# Windows, permanent (restart terminal and IntelliJ afterwards)
+setx GITHUB_ACTOR "<your-github-username>"
+setx GITHUB_TOKEN "<your-PAT-with-read:packages>"
+```
+
+### 2. Echo credentials (all other dependencies)
+
+Set the Echo access key as an environment variable. Ask your team lead or the release owners for the key.
+
+```bash
+export ECHO_LIBRARIES_ACCESS_KEY=<echo-access-key>
+```
+
+```powershell
+$env:ECHO_LIBRARIES_ACCESS_KEY = "<echo-access-key>"
+```
+
+To make it permanent on Windows, use `setx ECHO_LIBRARIES_ACCESS_KEY "<echo-access-key>"` and restart the terminal and IntelliJ.
+
+### 3. Using IntelliJ IDEA
+
+IntelliJ starts Gradle itself, so the environment variables above must be visible to the IDE.
+
+- Start IntelliJ from a terminal where the variables are set, or set them at user level (`setx`) and restart the IDE.
+- After changing credentials, run **Gradle -> Reload All Gradle Projects**.
+
+### 4. Verify the setup
+
+```bash
+# Resolves the wrapper from GitHub Packages and the rest from Echo
+./gradlew :plugin-checkmarx-ast:dependencies --configuration compileClasspath --refresh-dependencies
+
+# Full build of both plugins
+./gradlew buildPlugin
+```
+
+Output ZIPs:
+
+- `plugin-checkmarx-ast/build/distributions/checkmarx-ast-plugin.zip`
+- `plugin-checkmarx-devassist/build/distributions/checkmarx-developer-assist-plugin.zip`
+
+### Overriding the wrapper version
+
+The default version is `defaultJavaWrapperVersion` in `gradle.properties`. To try another published version locally
+without editing the file:
+
+```bash
+JAVA_WRAPPER_VERSION=2.4.36 ./gradlew buildPlugin
+```
+
+### Troubleshooting
+
+| Symptom | Likely cause / fix |
+|---------|-------------------|
+| `Could not resolve com.checkmarx.ast:ast-cli-java-wrapper` with `401 Unauthorized` | `GITHUB_ACTOR` / `GITHUB_TOKEN` missing, expired, or the PAT lacks `read:packages`. |
+| Same error with `403 Forbidden` | PAT is not SSO-authorized for the Checkmarx org, or your account cannot read the package. |
+| `Could not resolve com.checkmarx.ast:ast-cli-java-wrapper` with `404 Not Found` | The requested version is not published to GitHub Packages. Check the version at <https://github.com/orgs/Checkmarx/packages>. |
+| `401` on any other dependency (jackson, lombok, mockito, ...) | `ECHO_LIBRARIES_ACCESS_KEY` is missing or wrong. |
+| Works in terminal but fails in IntelliJ | The IDE was started without the environment variables. Restart it from a configured shell, or set the variables at user level. |
+| Stale failure after fixing credentials | Run with `--refresh-dependencies`, then reload the Gradle project in IntelliJ. |
+
+### CI
+
+GitHub Actions workflows authenticate automatically: `GITHUB_ACTOR` / `GITHUB_TOKEN` for GitHub Packages (jobs declare
+`packages: read`) and the `ECHO_LIBRARIES_ACCESS_KEY` repository secret for Echo. No local-style setup is needed there.
+For the token to read the wrapper package, this repository must have access to it under the package's
+*Manage Actions access* settings.
+
+Never commit tokens or keys. Keep them in environment variables.
 
 
 ## Contribution

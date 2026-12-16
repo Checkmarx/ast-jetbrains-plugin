@@ -148,11 +148,11 @@ Import into IntelliJ:
 
 The project uses a centralized Gradle configuration with the following repositories:
 
-- **Local Maven Cache** (`mavenLocal()`) — For locally published artifacts
-- **Echo HQ Maven Repository** — Custom repository for internal/external dependencies (requires `ECHO_LIBRARIES_ACCESS_KEY` environment variable)
+- **GitHub Packages** (`https://maven.pkg.github.com/Checkmarx/ast-cli-java-wrapper`) — Hosts `ast-cli-java-wrapper` (group `com.checkmarx.ast`)
+- **Echo HQ Maven Repository** — All other dependencies (requires `ECHO_LIBRARIES_ACCESS_KEY` environment variable)
 - **JetBrains IntelliJ Dependencies** — Official IntelliJ Platform SDK dependencies
 
-**Note:** The `ECHO_LIBRARIES_ACCESS_KEY` environment variable is automatically set in CI/CD pipelines. For local development, you may need to configure this if building dependencies that require it.
+**Note:** In CI/CD, `GITHUB_ACTOR`, `GITHUB_TOKEN` and `ECHO_LIBRARIES_ACCESS_KEY` are set automatically (jobs need `packages: read`). For local development, export `GITHUB_ACTOR` (your GitHub username) and `GITHUB_TOKEN` (a PAT with `read:packages`) — see the "Local Development Setup" section in `README.md`.
 
 ### Build from CLI
 
