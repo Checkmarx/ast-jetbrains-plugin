@@ -1,4 +1,4 @@
-package com.checkmarx.intellij.devassist.claude;
+package com.checkmarx.intellij.devassist.selfhealing;
 
 import com.checkmarx.intellij.common.utils.Utils;
 import com.intellij.openapi.diagnostic.Logger;
@@ -19,19 +19,20 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Finds and runs the Claude Code CLI for the Checkmarx Dev Assist plugin install. Only plugin-management
- * commands are run here; Checkmarx One calls still go through the cx CLI wrapper. Never call this on the EDT.
+ * Finds and runs an AI agent's CLI (Claude Code, Codex, ...) for the Checkmarx Dev Assist plugin install. Only
+ * plugin-management commands are run here; Checkmarx One calls still go through the cx CLI wrapper. Never call
+ * this on the EDT.
  * <p>
- * Lookup follows the VS Code extension: {@code claude} on the PATH. The IDE's PATH can miss the install folder
- * of the native installer, so {@code ~/.local/bin} is checked too. On Windows only {@code claude.exe} is looked for.
+ * Lookup follows the VS Code extension: the agent's executable on the PATH. The IDE's PATH can miss the install
+ * folder of a native installer, so {@code ~/.local/bin} is checked too.
  */
-final class ClaudeCodeCli {
+final class AssistantCli {
 
-    private static final Logger LOG = Utils.getLogger(ClaudeCodeCli.class);
+    private static final Logger LOG = Utils.getLogger(AssistantCli.class);
     private static final long OUTPUT_DRAIN_MILLIS = 2_000;
     private static final long KILL_WAIT_SECONDS = 5;
 
-    private ClaudeCodeCli() {
+    private AssistantCli() {
     }
 
     /** The exit result and the combined stdout/stderr of one run. */
@@ -47,19 +48,19 @@ final class ClaudeCodeCli {
         }
     }
 
-    /** True when the Claude Code CLI executable can be found. */
-    static boolean isAvailable() {
-        return find() != null;
+    /** True when the agent's CLI executable can be found. */
+    static boolean isAvailable(SelfHealingAssistant assistant) {
+        return find(assistant) != null;
     }
 
-    /** The path of the Claude Code CLI, or null when it is not installed. */
-    static @Nullable String find() {
-        return findIn(System.getenv("PATH"), System.getProperty("user.home"), SystemInfo.isWindows);
+    /** The path of the agent's CLI, or null when it is not installed. */
+    static @Nullable String find(SelfHealingAssistant assistant) {
+        return findIn(System.getenv("PATH"), System.getProperty("user.home"),
+                assistant.getExecutables(SystemInfo.isWindows));
     }
 
     /** Pure lookup, for tests: the PATH entries first, then ~/.local/bin (the native installer's folder). */
-    static @Nullable String findIn(@Nullable String pathEnv, @Nullable String homeDir, boolean windows) {
-        List<String> names = windows ? Arrays.asList("claude.exe") : Arrays.asList("claude");
+    static @Nullable String findIn(@Nullable String pathEnv, @Nullable String homeDir, List<String> names) {
         List<String> dirs = new ArrayList<>();
         if (pathEnv != null) {
             dirs.addAll(Arrays.asList(pathEnv.split(File.pathSeparator)));
@@ -81,14 +82,15 @@ final class ClaudeCodeCli {
         return null;
     }
 
-    static @NotNull Result run(long timeoutSeconds, String... args) throws IOException, InterruptedException {
-        String executable = find();
+    static @NotNull Result run(SelfHealingAssistant assistant, long timeoutSeconds, List<String> args)
+            throws IOException, InterruptedException {
+        String executable = find(assistant);
         if (executable == null) {
-            throw new IOException("Claude Code CLI not found");
+            throw new IOException(assistant.getName() + " CLI not found");
         }
         List<String> command = new ArrayList<>();
         command.add(executable);
-        command.addAll(Arrays.asList(args));
+        command.addAll(args);
         return execute(command, timeoutSeconds, TimeUnit.SECONDS);
     }
 
@@ -96,7 +98,7 @@ final class ClaudeCodeCli {
             throws IOException, InterruptedException {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         StringBuffer output = new StringBuffer();
-        Thread reader = new Thread(() -> readOutput(process, output), "Checkmarx-Claude-CLI-output");
+        Thread reader = new Thread(() -> readOutput(process, output), "Checkmarx-Assistant-CLI-output");
         reader.setDaemon(true);
         reader.start();
 
@@ -123,7 +125,7 @@ final class ClaudeCodeCli {
                 output.append(line).append('\n');
             }
         } catch (IOException e) {
-            LOG.debug("Claude Code CLI output stream closed: " + e.getMessage());
+            LOG.debug("CLI output stream closed: " + e.getMessage());
         }
     }
 
@@ -145,7 +147,7 @@ final class ClaudeCodeCli {
                 reader.join(OUTPUT_DRAIN_MILLIS);
             }
         } catch (IOException e) {
-            LOG.debug("Could not close the Claude Code CLI output stream: " + e.getMessage());
+            LOG.debug("Could not close the CLI output stream: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

@@ -1279,7 +1279,7 @@ class RealtimeScannersSettingsComponentTest {
         assertEquals(DevAssistSeverityThreshold.HIGH, severityCombo().getSelectedItem());
     }
 
-    // ===== Self-Healing (Claude Code in JetBrains): off by default, explicit opt-in =====
+    // ===== Self-Healing (Claude Code and Codex in JetBrains): off by default, explicit opt-in =====
 
     private JBCheckBox selfHealingCheckbox() throws Exception {
         return getField(component, "selfHealingCheckbox");

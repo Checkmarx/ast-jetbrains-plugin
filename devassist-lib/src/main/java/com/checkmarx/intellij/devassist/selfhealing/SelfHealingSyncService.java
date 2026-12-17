@@ -14,7 +14,7 @@ import org.jetbrains.annotations.NotNull;
 
 /**
  * Keeps the JetBrains onboarding file ({@link JetBrainsOnboardingWriter#FILE_NAME}) in step with the IDE
- * settings, so Claude Code running inside this IDE (AI chat or integrated terminal) sees the user's
+ * settings, so Claude Code and Codex running inside this IDE (AI chat or integrated terminal) sees the user's
  * Checkmarx Self-Healing choice, scanner switches and severity threshold.
  * <p>
  * It writes on IDE start and whenever settings are applied. Sign-in, sign-out and session expiry all end in

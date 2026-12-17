@@ -18,7 +18,7 @@ import com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpConfigUnreadableException;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
-import com.checkmarx.intellij.devassist.claude.ClaudeDevAssistPluginManager;
+import com.checkmarx.intellij.devassist.selfhealing.SelfHealingPluginManager;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -3599,7 +3599,7 @@ class CxOneAssistComponentTest {
         assertEquals(DevAssistSeverityThreshold.HIGH, severityCombo().getSelectedItem());
     }
 
-    // ===== Self-Healing (Claude Code in JetBrains): off by default, explicit opt-in =====
+    // ===== Self-Healing (Claude Code and Codex in JetBrains): off by default, explicit opt-in =====
 
     private JBCheckBox selfHealingCheckbox() throws Exception {
         return (JBCheckBox) getField(component, "selfHealingCheckbox");
@@ -3724,22 +3724,22 @@ class CxOneAssistComponentTest {
         return link;
     }
 
-    private static ClaudeDevAssistPluginManager.Status installStatus(ClaudeDevAssistPluginManager.Kind kind, String text) {
-        ClaudeDevAssistPluginManager.Status status = mock(ClaudeDevAssistPluginManager.Status.class);
+    private static SelfHealingPluginManager.Status installStatus(SelfHealingPluginManager.Kind kind, String text) {
+        SelfHealingPluginManager.Status status = mock(SelfHealingPluginManager.Status.class);
         when(status.getKind()).thenReturn(kind);
         when(status.getText()).thenReturn(text);
         return status;
     }
 
-    private java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> clickInstall(boolean started) throws Exception {
-        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<ClaudeDevAssistPluginManager.Status>> callback =
+    private java.util.function.Consumer<SelfHealingPluginManager.Status> clickInstall(boolean started) throws Exception {
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<SelfHealingPluginManager.Status>> callback =
                 new java.util.concurrent.atomic.AtomicReference<>();
-        try (MockedStatic<ClaudeDevAssistPluginManager> manager = mockStatic(ClaudeDevAssistPluginManager.class)) {
-            manager.when(() -> ClaudeDevAssistPluginManager.installFromSettings(any())).thenAnswer(invocation -> {
+        try (MockedStatic<SelfHealingPluginManager> manager = mockStatic(SelfHealingPluginManager.class)) {
+            manager.when(() -> SelfHealingPluginManager.installFromSettings(any())).thenAnswer(invocation -> {
                 callback.set(invocation.getArgument(0));
                 return started;
             });
-            invokePrivate(component, "installClaudePlugin", new Class<?>[]{});
+            invokePrivate(component, "installPlugin", new Class<?>[]{});
         }
         return callback.get();
     }
@@ -3759,14 +3759,14 @@ class CxOneAssistComponentTest {
     void installLink_IsDisabledWhileTheInstallRunsAndEnabledAgainOnSuccess() throws Exception {
         CxLinkLabel link = injectInstallControls();
 
-        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        java.util.function.Consumer<SelfHealingPluginManager.Status> callback = clickInstall(true);
         verify(link).setEnabled(false);
 
-        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+        callback.accept(installStatus(SelfHealingPluginManager.Kind.PROGRESS, "Installing..."));
         verify(link, never()).setEnabled(true);
 
         try {
-            callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.SUCCESS, "Installed"));
+            callback.accept(installStatus(SelfHealingPluginManager.Kind.SUCCESS, "Installed"));
             verify(link).setEnabled(true);
         } finally {
             stopInstallStatusTimer();
@@ -3777,9 +3777,9 @@ class CxOneAssistComponentTest {
     void installLink_IsEnabledAgainWhenTheInstallFails() throws Exception {
         CxLinkLabel link = injectInstallControls();
 
-        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
-        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
-        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.ERROR, "Install failed"));
+        java.util.function.Consumer<SelfHealingPluginManager.Status> callback = clickInstall(true);
+        callback.accept(installStatus(SelfHealingPluginManager.Kind.PROGRESS, "Installing..."));
+        callback.accept(installStatus(SelfHealingPluginManager.Kind.ERROR, "Install failed"));
 
         verify(link).setEnabled(true);
         JBLabel label = (JBLabel) getField(installStatusLine(), "label");
@@ -3799,9 +3799,9 @@ class CxOneAssistComponentTest {
     @Test
     void installProgress_StaysVisibleUntilTheFinalStatus() throws Exception {
         injectInstallControls();
-        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        java.util.function.Consumer<SelfHealingPluginManager.Status> callback = clickInstall(true);
 
-        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+        callback.accept(installStatus(SelfHealingPluginManager.Kind.PROGRESS, "Installing..."));
 
         JBLabel label = (JBLabel) getField(installStatusLine(), "label");
         assertTrue(label.isVisible());
@@ -3812,10 +3812,10 @@ class CxOneAssistComponentTest {
     @Test
     void installSuccess_HidesItselfAfterAWhile() throws Exception {
         injectInstallControls();
-        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        java.util.function.Consumer<SelfHealingPluginManager.Status> callback = clickInstall(true);
 
         try {
-            callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.SUCCESS, "Installed"));
+            callback.accept(installStatus(SelfHealingPluginManager.Kind.SUCCESS, "Installed"));
 
             Object timer = getField(installStatusLine(), "timer");
             assertTrue(timer instanceof javax.swing.Timer && ((javax.swing.Timer) timer).isRunning());

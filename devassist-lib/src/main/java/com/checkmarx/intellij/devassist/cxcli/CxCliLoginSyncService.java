@@ -14,7 +14,7 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.helpers.NOPLogger;
 
 /**
- * Gives the cx CLI the same Checkmarx One login as the plugin, so cx-devassist (Claude Code) sees it, as the
+ * Gives the cx CLI the same Checkmarx One login as the plugin, so cx-devassist (Claude Code, Codex) sees it, as the
  * VS Code extension does.
  * <ul>
  *   <li>Sign-in succeeds: {@link #shareAsync(String, boolean)} with the credential just entered or issued.</li>

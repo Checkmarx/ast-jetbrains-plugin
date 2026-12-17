@@ -17,8 +17,8 @@ import java.util.stream.Collectors;
 
 /**
  * Writes {@code ~/.checkmarx/cx-onboarding-jetbrains.properties}, the state file owned by the Checkmarx plugin
- * for JetBrains. The Claude Code hooks (cx-agentic-ai) and ast-cli read it when Claude Code runs inside a
- * JetBrains IDE: in the AI chat or in the integrated terminal. It is separate from the VS Code extension's
+ * for JetBrains. The Claude Code and Codex hooks (cx-agentic-ai) and ast-cli read it when the agent runs inside
+ * a JetBrains IDE: in the AI chat or in the integrated terminal. It is separate from the VS Code extension's
  * {@code cx-onboarding-ide.properties}, so the two IDEs never overwrite each other, and from the standalone
  * CLI's {@code cx-onboarding.properties}, which this class never touches.
  * <p>

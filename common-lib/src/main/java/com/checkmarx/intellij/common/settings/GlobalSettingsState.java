@@ -102,7 +102,7 @@ public class GlobalSettingsState implements PersistentStateComponent<GlobalSetti
     @Attribute("devAssistSeverityThreshold")
     private String devAssistSeverityThreshold = DevAssistSeverityThreshold.DEFAULT.name();
     /**
-     * Checkmarx Self-Healing for Claude Code in JetBrains. Off by default: the user has to turn it on, and it is
+     * Checkmarx Self-Healing for Claude Code and Codex in JetBrains. Off by default: the user has to turn it on, and it is
      * only ever written to the JetBrains onboarding file while signed in.
      */
     @Attribute("selfHealingEnabled")

@@ -4,8 +4,8 @@ import lombok.Builder;
 import lombok.Value;
 
 /**
- * What the JetBrains onboarding file says: the Self-Healing switch, which realtime scanners the Claude Code
- * hooks may run, and the minimum severity that blocks. Same keys as the VS Code onboarding file, so the
+ * What the JetBrains onboarding file says: the Self-Healing switch, which realtime scanners the Claude Code and
+ * Codex hooks may run, and the minimum severity that blocks. Same keys as the VS Code onboarding file, so the
  * readers (cx-agentic-ai hooks and ast-cli) parse both files with one schema.
  */
 @Value

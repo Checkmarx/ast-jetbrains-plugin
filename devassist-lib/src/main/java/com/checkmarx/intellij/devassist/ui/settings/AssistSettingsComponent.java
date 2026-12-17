@@ -4,7 +4,7 @@ import com.checkmarx.intellij.common.commands.TenantSetting;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
-import com.checkmarx.intellij.devassist.claude.ClaudeDevAssistPluginManager;
+import com.checkmarx.intellij.devassist.selfhealing.SelfHealingPluginManager;
 import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsSensitiveState;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
@@ -105,12 +105,12 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     private final ComboBox<DevAssistSeverityThreshold> severityThresholdCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
     private final JBLabel severityThresholdHint = new JBLabel();
 
-    /** Checkmarx Self-Healing for Claude Code in JetBrains. Off by default; saved in {@link GlobalSettingsState}. */
+    /** Checkmarx Self-Healing for Claude Code and Codex in JetBrains. Off by default; saved in {@link GlobalSettingsState}. */
     private final JBCheckBox selfHealingCheckbox = new JBCheckBox(Bundle.message(Resource.SELF_HEALING_CHECKBOX));
     /** Inline status under the Dev Assist install link (red = error, green = ok, gray = running). */
     private final InlineStatus devAssistStatus = new InlineStatus();
     private final CxLinkLabel installPluginLink = new CxLinkLabel(
-            Bundle.message(Resource.CLAUDE_DEV_ASSIST_INSTALL_LINK), e -> installClaudePlugin());
+            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK), e -> installPlugin());
     /** Inline status under the Self-Healing checkbox: the result of the turn-on check. */
     private final InlineStatus selfHealingStatus = new InlineStatus();
 
@@ -304,13 +304,13 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         // Only a user click counts: a checkbox set by reset() must not show the install messages again
         selfHealingCheckbox.addActionListener(e -> {
             if (selfHealingCheckbox.isSelected()) {
-                ClaudeDevAssistPluginManager.onSelfHealingTurnedOn(status -> showInlineStatus(selfHealingStatus, status));
+                SelfHealingPluginManager.onSelfHealingTurnedOn(status -> showInlineStatus(selfHealingStatus, status));
             }
         });
 
-        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.CLAUDE_DEV_ASSIST_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.DEV_ASSIST_PLUGIN_TITLE))), "split 2, span, gaptop 10");
         mainPanel.add(new JSeparator(), "growx, wrap");
-        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.CLAUDE_DEV_ASSIST_DESCRIPTION))), "span, wrap, gapleft 15");
+        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.DEV_ASSIST_PLUGIN_DESCRIPTION))), "span, wrap, gapleft 15");
         mainPanel.add(installPluginLink, "wrap, gapleft 15");
         mainPanel.add(devAssistStatus.label, "span, wrap, gapleft 15");
 
@@ -361,15 +361,15 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
      * Provides inline status feedback (successfully saved, already up to date, or installation failure).
      * While signed out it only says that sign-in is required.
      */
-    private void installClaudePlugin() {
-        if (ClaudeDevAssistPluginManager.installFromSettings(this::showInstallStatus)) {
+    private void installPlugin() {
+        if (SelfHealingPluginManager.installFromSettings(this::showInstallStatus)) {
             installPluginLink.setEnabled(false);
         }
     }
 
-    private void showInstallStatus(ClaudeDevAssistPluginManager.Status status) {
+    private void showInstallStatus(SelfHealingPluginManager.Status status) {
         showInlineStatus(devAssistStatus, status);
-        if (status.getKind() != ClaudeDevAssistPluginManager.Kind.PROGRESS) {
+        if (status.getKind() != SelfHealingPluginManager.Kind.PROGRESS) {
             installPluginLink.setEnabled(true);
         }
     }
@@ -378,7 +378,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
      * Shows a result inline under a setting, in the same way as {@link #showMcpStatus}: the same wrapping and
      * indent, green hides itself after 5 seconds, red stays until the next status. Called on the EDT.
      */
-    private void showInlineStatus(InlineStatus inline, ClaudeDevAssistPluginManager.Status status) {
+    private void showInlineStatus(InlineStatus inline, SelfHealingPluginManager.Status status) {
         if (disposed) {
             return; // no label or timer on a closed page
         }
@@ -394,7 +394,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
                 color = JBColor.GRAY;
                 break;
         }
-        inline.show(status.getText(), color, status.getKind() == ClaudeDevAssistPluginManager.Kind.SUCCESS);
+        inline.show(status.getText(), color, status.getKind() == SelfHealingPluginManager.Kind.SUCCESS);
     }
 
     /** One inline status line under a setting; the label and its auto-hide timer. */
