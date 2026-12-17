@@ -109,6 +109,8 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     private final JBCheckBox selfHealingCheckbox = new JBCheckBox(Bundle.message(Resource.SELF_HEALING_CHECKBOX));
     /** Inline status under the Dev Assist install link (red = error, green = ok, gray = running). */
     private final InlineStatus devAssistStatus = new InlineStatus();
+    private final CxLinkLabel installPluginLink = new CxLinkLabel(
+            Bundle.message(Resource.CLAUDE_DEV_ASSIST_INSTALL_LINK), e -> installClaudePlugin());
     /** Inline status under the Self-Healing checkbox: the result of the turn-on check. */
     private final InlineStatus selfHealingStatus = new InlineStatus();
 
@@ -309,9 +311,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.CLAUDE_DEV_ASSIST_TITLE))), "split 2, span, gaptop 10");
         mainPanel.add(new JSeparator(), "growx, wrap");
         mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.CLAUDE_DEV_ASSIST_DESCRIPTION))), "span, wrap, gapleft 15");
-        mainPanel.add(new CxLinkLabel(Bundle.message(Resource.CLAUDE_DEV_ASSIST_INSTALL_LINK),
-                e -> ClaudeDevAssistPluginManager.installFromSettings(status -> showInlineStatus(devAssistStatus, status))),
-                "wrap, gapleft 15");
+        mainPanel.add(installPluginLink, "wrap, gapleft 15");
         mainPanel.add(devAssistStatus.label, "span, wrap, gapleft 15");
 
         // MCP sections follow VS Code's order and are shown signed in and signed out alike
@@ -361,6 +361,19 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
      * Provides inline status feedback (successfully saved, already up to date, or installation failure).
      * While signed out it only says that sign-in is required.
      */
+    private void installClaudePlugin() {
+        if (ClaudeDevAssistPluginManager.installFromSettings(this::showInstallStatus)) {
+            installPluginLink.setEnabled(false);
+        }
+    }
+
+    private void showInstallStatus(ClaudeDevAssistPluginManager.Status status) {
+        showInlineStatus(devAssistStatus, status);
+        if (status.getKind() != ClaudeDevAssistPluginManager.Kind.PROGRESS) {
+            installPluginLink.setEnabled(true);
+        }
+    }
+
     /**
      * Shows a result inline under a setting, in the same way as {@link #showMcpStatus}: the same wrapping and
      * indent, green hides itself after 5 seconds, red stays until the next status. Called on the EDT.
@@ -381,7 +394,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
                 color = JBColor.GRAY;
                 break;
         }
-        inline.show(status.getText(), color);
+        inline.show(status.getText(), color, status.getKind() == ClaudeDevAssistPluginManager.Kind.SUCCESS);
     }
 
     /** One inline status line under a setting; the label and its auto-hide timer. */
@@ -394,7 +407,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
             label.setBorder(new EmptyBorder(0, STATUS_INDENT_PX, 0, 0));
         }
 
-        void show(String text, Color color) {
+        void show(String text, Color color, boolean autoHide) {
             // The 20px indent is added on top of the text width, so subtract it to keep the line inside the panel
             label.setText(wrapHelpText(text, HELP_TEXT_WIDTH - STATUS_INDENT_PX));
             label.setForeground(color);
@@ -403,8 +416,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
             if (timer != null) {
                 timer.stop();
             }
-            // As in showMcpStatus: red stays until the next status or user action, since it says what to do
-            if (JBColor.RED.equals(color)) {
+            if (!autoHide) {
                 return;
             }
             timer = new Timer(5000, e -> hide());

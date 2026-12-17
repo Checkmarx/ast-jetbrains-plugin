@@ -18,6 +18,7 @@ import com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpConfigUnreadableException;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.claude.ClaudeDevAssistPluginManager;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -3709,5 +3710,117 @@ class CxOneAssistComponentTest {
         invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, false);
 
         assertTrue(selfHealingCheckbox().isSelected(), "the user's choice must survive a signed-out / no-MCP page");
+    }
+
+    // ===== Dev Assist install link =====
+
+    private CxLinkLabel injectInstallControls() throws Exception {
+        CxLinkLabel link = mock(CxLinkLabel.class);
+        setField(component, "installPluginLink", link);
+        Class<?> inlineStatus = Class.forName("com.checkmarx.intellij.devassist.ui.settings.AssistSettingsComponent$InlineStatus");
+        java.lang.reflect.Constructor<?> constructor = inlineStatus.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        setField(component, "devAssistStatus", constructor.newInstance());
+        return link;
+    }
+
+    private static ClaudeDevAssistPluginManager.Status installStatus(ClaudeDevAssistPluginManager.Kind kind, String text) {
+        ClaudeDevAssistPluginManager.Status status = mock(ClaudeDevAssistPluginManager.Status.class);
+        when(status.getKind()).thenReturn(kind);
+        when(status.getText()).thenReturn(text);
+        return status;
+    }
+
+    private java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> clickInstall(boolean started) throws Exception {
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<ClaudeDevAssistPluginManager.Status>> callback =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try (MockedStatic<ClaudeDevAssistPluginManager> manager = mockStatic(ClaudeDevAssistPluginManager.class)) {
+            manager.when(() -> ClaudeDevAssistPluginManager.installFromSettings(any())).thenAnswer(invocation -> {
+                callback.set(invocation.getArgument(0));
+                return started;
+            });
+            invokePrivate(component, "installClaudePlugin", new Class<?>[]{});
+        }
+        return callback.get();
+    }
+
+    private Object installStatusLine() throws Exception {
+        return getField(component, "devAssistStatus");
+    }
+
+    private void stopInstallStatusTimer() throws Exception {
+        Object timer = getField(installStatusLine(), "timer");
+        if (timer instanceof javax.swing.Timer) {
+            ((javax.swing.Timer) timer).stop();
+        }
+    }
+
+    @Test
+    void installLink_IsDisabledWhileTheInstallRunsAndEnabledAgainOnSuccess() throws Exception {
+        CxLinkLabel link = injectInstallControls();
+
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        verify(link).setEnabled(false);
+
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+        verify(link, never()).setEnabled(true);
+
+        try {
+            callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.SUCCESS, "Installed"));
+            verify(link).setEnabled(true);
+        } finally {
+            stopInstallStatusTimer();
+        }
+    }
+
+    @Test
+    void installLink_IsEnabledAgainWhenTheInstallFails() throws Exception {
+        CxLinkLabel link = injectInstallControls();
+
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.ERROR, "Install failed"));
+
+        verify(link).setEnabled(true);
+        JBLabel label = (JBLabel) getField(installStatusLine(), "label");
+        assertTrue(label.isVisible());
+        assertTrue(label.getText().contains("Install failed"));
+    }
+
+    @Test
+    void installClick_LeavesTheLinkAloneWhenAnInstallIsAlreadyRunning() throws Exception {
+        CxLinkLabel link = injectInstallControls();
+
+        clickInstall(false);
+
+        verify(link, never()).setEnabled(anyBoolean());
+    }
+
+    @Test
+    void installProgress_StaysVisibleUntilTheFinalStatus() throws Exception {
+        injectInstallControls();
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+
+        JBLabel label = (JBLabel) getField(installStatusLine(), "label");
+        assertTrue(label.isVisible());
+        assertTrue(label.getText().contains("Installing..."));
+        assertNull(getField(installStatusLine(), "timer"), "progress must not start the 5 second auto-hide");
+    }
+
+    @Test
+    void installSuccess_HidesItselfAfterAWhile() throws Exception {
+        injectInstallControls();
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+
+        try {
+            callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.SUCCESS, "Installed"));
+
+            Object timer = getField(installStatusLine(), "timer");
+            assertTrue(timer instanceof javax.swing.Timer && ((javax.swing.Timer) timer).isRunning());
+        } finally {
+            stopInstallStatusTimer();
+        }
     }
 }

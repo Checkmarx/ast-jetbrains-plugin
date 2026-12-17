@@ -1,5 +1,7 @@
 package com.checkmarx.intellij.devassist.claude;
 
+import com.checkmarx.intellij.common.utils.Utils;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.util.SystemInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -25,16 +27,22 @@ import java.util.concurrent.TimeUnit;
  */
 final class ClaudeCodeCli {
 
+    private static final Logger LOG = Utils.getLogger(ClaudeCodeCli.class);
+    private static final long OUTPUT_DRAIN_MILLIS = 2_000;
+    private static final long KILL_WAIT_SECONDS = 5;
+
     private ClaudeCodeCli() {
     }
 
     /** The exit result and the combined stdout/stderr of one run. */
     static final class Result {
         final boolean ok;
+        final boolean timedOut;
         final String output;
 
-        Result(boolean ok, String output) {
+        Result(boolean ok, boolean timedOut, String output) {
             this.ok = ok;
+            this.timedOut = timedOut;
             this.output = output;
         }
     }
@@ -81,20 +89,65 @@ final class ClaudeCodeCli {
         List<String> command = new ArrayList<>();
         command.add(executable);
         command.addAll(Arrays.asList(args));
+        return execute(command, timeoutSeconds, TimeUnit.SECONDS);
+    }
 
+    static @NotNull Result execute(List<String> command, long timeout, TimeUnit unit)
+            throws IOException, InterruptedException {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        StringBuilder output = new StringBuilder();
+        StringBuffer output = new StringBuffer();
+        Thread reader = new Thread(() -> readOutput(process, output), "Checkmarx-Claude-CLI-output");
+        reader.setDaemon(true);
+        reader.start();
+
+        boolean finished = false;
+        try {
+            finished = process.waitFor(timeout, unit);
+        } finally {
+            if (!finished) {
+                terminate(process);
+            }
+            drain(process, reader);
+        }
+        if (!finished) {
+            return new Result(false, true, output.toString());
+        }
+        return new Result(process.exitValue() == 0, false, output.toString());
+    }
+
+    private static void readOutput(Process process, StringBuffer output) {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 output.append(line).append('\n');
             }
+        } catch (IOException e) {
+            LOG.debug("Claude Code CLI output stream closed: " + e.getMessage());
         }
-        if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            return new Result(false, output.toString());
+    }
+
+    private static void terminate(Process process) {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+        try {
+            process.waitFor(KILL_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        return new Result(process.exitValue() == 0, output.toString());
+    }
+
+    private static void drain(Process process, Thread reader) {
+        try {
+            reader.join(OUTPUT_DRAIN_MILLIS);
+            if (reader.isAlive()) {
+                process.getInputStream().close();
+                reader.join(OUTPUT_DRAIN_MILLIS);
+            }
+        } catch (IOException e) {
+            LOG.debug("Could not close the Claude Code CLI output stream: " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

@@ -21,6 +21,7 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -45,6 +46,7 @@ public final class ClaudeDevAssistPluginManager {
     static final String PLUGIN_KEY_PREFIX = "cx-devassist@";
 
     private static final long INSTALL_TIMEOUT_SECONDS = 180;
+    private static final AtomicBoolean INSTALL_RUNNING = new AtomicBoolean();
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern ALREADY_INSTALLED = Pattern.compile("already installed", Pattern.CASE_INSENSITIVE);
 
@@ -74,8 +76,24 @@ public final class ClaudeDevAssistPluginManager {
     }
 
     /** The "Install Checkmarx Dev Assist Plugin" link. {@code onStatus} is called on the EDT. */
-    public static void installFromSettings(Consumer<Status> onStatus) {
-        ApplicationManager.getApplication().executeOnPooledThread(() -> install(onStatus));
+    public static boolean installFromSettings(Consumer<Status> onStatus) {
+        if (!INSTALL_RUNNING.compareAndSet(false, true)) {
+            LOG.info("Checkmarx Dev Assist plugin install is already running; ignoring the request");
+            return false;
+        }
+        try {
+            ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                try {
+                    install(onStatus);
+                } finally {
+                    INSTALL_RUNNING.set(false);
+                }
+            });
+        } catch (RuntimeException e) {
+            INSTALL_RUNNING.set(false);
+            throw e;
+        }
+        return true;
     }
 
     /**
@@ -119,7 +137,8 @@ public final class ClaudeDevAssistPluginManager {
             ClaudeCodeCli.Result added = ClaudeCodeCli.run(INSTALL_TIMEOUT_SECONDS,
                     "plugin", "marketplace", "add", MARKETPLACE_SOURCE);
             if (!added.ok) {
-                LOG.info("claude plugin marketplace add did not succeed; continuing with the install");
+                LOG.info("claude plugin marketplace add " + (added.timedOut ? "timed out" : "did not succeed")
+                        + "; continuing with the install");
             }
             ClaudeCodeCli.Result installed = ClaudeCodeCli.run(INSTALL_TIMEOUT_SECONDS, "plugin", "install", PLUGIN_REF);
             if (installed.ok) {
@@ -128,7 +147,10 @@ public final class ClaudeDevAssistPluginManager {
             } else if (isAlreadyInstalledOutput(installed.output)) {
                 reportAlreadyInstalled(onStatus);
             } else {
-                LOG.warn("Could not install the Checkmarx Dev Assist plugin for Claude Code");
+                LOG.warn(installed.timedOut
+                        ? "Claude Code did not finish installing the Checkmarx Dev Assist plugin within "
+                                + INSTALL_TIMEOUT_SECONDS + " seconds; it was stopped"
+                        : "Could not install the Checkmarx Dev Assist plugin for Claude Code");
                 report(onStatus, Kind.ERROR, Bundle.message(Resource.CLAUDE_PLUGIN_INSTALL_FAILED));
             }
         } catch (Exception e) {
