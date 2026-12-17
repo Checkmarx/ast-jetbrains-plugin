@@ -101,6 +101,12 @@ public class GlobalSettingsState implements PersistentStateComponent<GlobalSetti
     private String containersTool = "docker";
     @Attribute("devAssistSeverityThreshold")
     private String devAssistSeverityThreshold = DevAssistSeverityThreshold.DEFAULT.name();
+    /**
+     * Checkmarx Self-Healing for Claude Code in JetBrains. Off by default: the user has to turn it on, and it is
+     * only ever written to the JetBrains onboarding file while signed in.
+     */
+    @Attribute("selfHealingEnabled")
+    private boolean selfHealingEnabled = false;
     @Attribute("mcpEnabled")
     private boolean mcpEnabled = false;
     @Attribute("mcpStatusChecked")

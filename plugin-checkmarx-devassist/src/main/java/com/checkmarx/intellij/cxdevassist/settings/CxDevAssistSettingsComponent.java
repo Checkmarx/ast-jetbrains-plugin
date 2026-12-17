@@ -12,11 +12,12 @@ import com.checkmarx.intellij.common.settings.SettingsListener;
 import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.cxcli.CxCliLoginSyncService;
 import com.checkmarx.intellij.devassist.aiagents.McpSignInSetup;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
+import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
 import com.checkmarx.intellij.devassist.telemetry.TelemetryConstants;
 import com.checkmarx.intellij.devassist.telemetry.TelemetryService;
-import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
 import com.checkmarx.intellij.cxdevassist.ui.CxDevAssistWelcomeDialog;
 import com.checkmarx.intellij.cxdevassist.utils.CxDevAssistConstants;
 import com.intellij.ide.DataManager;
@@ -270,6 +271,8 @@ public class CxDevAssistSettingsComponent implements SettingsComponent {
 
         // Complete post-authentication setup
         completeAuthenticationSetup(String.valueOf(apiKeyField.getPassword()));
+        // Sign-in succeeded: give the cx CLI this API key (the stored one is only written on Apply)
+        CxCliLoginSyncService.getInstance().shareAsync(String.valueOf(apiKeyField.getPassword()), true);
     }
 
     /**
@@ -507,6 +510,8 @@ public class CxDevAssistSettingsComponent implements SettingsComponent {
 
                 // Remove Token Based MCP entries, keep OAuth ones; issued now so an earlier install can't recreate one
                 AiAgent.logoutFromAllAgentsInBackground(LOGGER, "on logout");
+                // Signs the cx CLI out too (cx auth logout), so cx-devassist does not keep the login
+                CxCliLoginSyncService.getInstance().logoutAsync();
             }
             // else: Do nothing (user clicked Cancel)
         });

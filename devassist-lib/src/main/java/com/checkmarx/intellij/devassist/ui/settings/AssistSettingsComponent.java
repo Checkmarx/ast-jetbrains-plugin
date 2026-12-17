@@ -4,6 +4,7 @@ import com.checkmarx.intellij.common.commands.TenantSetting;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
+import com.checkmarx.intellij.devassist.claude.ClaudeDevAssistPluginManager;
 import com.checkmarx.intellij.common.settings.DevAssistSeverityThreshold;
 import com.checkmarx.intellij.common.settings.GlobalSettingsSensitiveState;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
@@ -104,6 +105,15 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     private final ComboBox<DevAssistSeverityThreshold> severityThresholdCombo = new ComboBox<>(DevAssistSeverityThreshold.values());
     private final JBLabel severityThresholdHint = new JBLabel();
 
+    /** Checkmarx Self-Healing for Claude Code in JetBrains. Off by default; saved in {@link GlobalSettingsState}. */
+    private final JBCheckBox selfHealingCheckbox = new JBCheckBox(Bundle.message(Resource.SELF_HEALING_CHECKBOX));
+    /** Inline status under the Dev Assist install link (red = error, green = ok, gray = running). */
+    private final InlineStatus devAssistStatus = new InlineStatus();
+    private final CxLinkLabel installPluginLink = new CxLinkLabel(
+            Bundle.message(Resource.CLAUDE_DEV_ASSIST_INSTALL_LINK), e -> installClaudePlugin());
+    /** Inline status under the Self-Healing checkbox: the result of the turn-on check. */
+    private final InlineStatus selfHealingStatus = new InlineStatus();
+
     private final ComboBox<String> aiAgentCombo = new ComboBox<>(
             Arrays.stream(AiAgent.values()).map(AiAgent::getAgentName).toArray(String[]::new));
 
@@ -147,6 +157,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     private AiAgent pendingInstallAgent;
 
     private static final int HELP_TEXT_WIDTH = 450;
+    private static final int STATUS_INDENT_PX = 20;
 
     private GlobalSettingsState state;
     private final MessageBusConnection connection;
@@ -285,6 +296,24 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mainPanel.add(severityThresholdIcon, "split 2, gapleft 15");
         mainPanel.add(severityThresholdHint, "wrap");
 
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.SELF_HEALING_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JSeparator(), "growx, wrap");
+        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.SELF_HEALING_DESCRIPTION))), "span, wrap, gapleft 15");
+        mainPanel.add(selfHealingCheckbox, "wrap, gapleft 15");
+        mainPanel.add(selfHealingStatus.label, "span, wrap, gapleft 15");
+        // Only a user click counts: a checkbox set by reset() must not show the install messages again
+        selfHealingCheckbox.addActionListener(e -> {
+            if (selfHealingCheckbox.isSelected()) {
+                ClaudeDevAssistPluginManager.onSelfHealingTurnedOn(status -> showInlineStatus(selfHealingStatus, status));
+            }
+        });
+
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.CLAUDE_DEV_ASSIST_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JSeparator(), "growx, wrap");
+        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.CLAUDE_DEV_ASSIST_DESCRIPTION))), "span, wrap, gapleft 15");
+        mainPanel.add(installPluginLink, "wrap, gapleft 15");
+        mainPanel.add(devAssistStatus.label, "span, wrap, gapleft 15");
+
         // MCP sections follow VS Code's order and are shown signed in and signed out alike
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.AI_AGENT_SECTION_TITLE))), "split 2, span, gaptop 10");
         mainPanel.add(new JSeparator(), "growx, wrap");
@@ -332,6 +361,78 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
      * Provides inline status feedback (successfully saved, already up to date, or installation failure).
      * While signed out it only says that sign-in is required.
      */
+    private void installClaudePlugin() {
+        if (ClaudeDevAssistPluginManager.installFromSettings(this::showInstallStatus)) {
+            installPluginLink.setEnabled(false);
+        }
+    }
+
+    private void showInstallStatus(ClaudeDevAssistPluginManager.Status status) {
+        showInlineStatus(devAssistStatus, status);
+        if (status.getKind() != ClaudeDevAssistPluginManager.Kind.PROGRESS) {
+            installPluginLink.setEnabled(true);
+        }
+    }
+
+    /**
+     * Shows a result inline under a setting, in the same way as {@link #showMcpStatus}: the same wrapping and
+     * indent, green hides itself after 5 seconds, red stays until the next status. Called on the EDT.
+     */
+    private void showInlineStatus(InlineStatus inline, ClaudeDevAssistPluginManager.Status status) {
+        if (disposed) {
+            return; // no label or timer on a closed page
+        }
+        Color color;
+        switch (status.getKind()) {
+            case ERROR:
+                color = JBColor.RED;
+                break;
+            case SUCCESS:
+                color = JBColor.GREEN;
+                break;
+            default:
+                color = JBColor.GRAY;
+                break;
+        }
+        inline.show(status.getText(), color, status.getKind() == ClaudeDevAssistPluginManager.Kind.SUCCESS);
+    }
+
+    /** One inline status line under a setting; the label and its auto-hide timer. */
+    private static final class InlineStatus {
+        final JBLabel label = new JBLabel();
+        private Timer timer;
+
+        InlineStatus() {
+            label.setVisible(false);
+            label.setBorder(new EmptyBorder(0, STATUS_INDENT_PX, 0, 0));
+        }
+
+        void show(String text, Color color, boolean autoHide) {
+            // The 20px indent is added on top of the text width, so subtract it to keep the line inside the panel
+            label.setText(wrapHelpText(text, HELP_TEXT_WIDTH - STATUS_INDENT_PX));
+            label.setForeground(color);
+            label.setVisible(true);
+
+            if (timer != null) {
+                timer.stop();
+            }
+            if (!autoHide) {
+                return;
+            }
+            timer = new Timer(5000, e -> hide());
+            timer.setRepeats(false);
+            timer.start();
+        }
+
+        void hide() {
+            if (timer != null) {
+                timer.stop();
+            }
+            label.setVisible(false);
+            label.setText("");
+        }
+    }
+
     private void installMcp() {
         if (mcpInstallInProgress || authModeDetectionPending) {
             return; // the link is disabled until the mode to install is known
@@ -746,6 +847,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
                 || iacCheckbox.isSelected() != state.isIacRealtime()
                 || !Objects.equals(containersToolCombo.getSelectedItem(), state.getContainersTool())
                 || getSelectedSeverityThreshold() != DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold())
+                || selfHealingCheckbox.isSelected() != state.isSelfHealingEnabled()
                 || !Objects.equals(aiAgentToSettingsValue((String) aiAgentCombo.getSelectedItem()),
                         AiAgent.fromSettingsValue(state.getAiAgent()).name())
                 || isAuthModeModified()
@@ -789,6 +891,8 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         String selectedValue = (String) containersToolCombo.getSelectedItem();
         state.setContainersTool(selectedValue);
         state.setDevAssistSeverityThreshold(getSelectedSeverityThreshold().name());
+        // Saved here, written to the JetBrains onboarding file once SETTINGS_APPLIED is published below
+        state.setSelfHealingEnabled(selfHealingCheckbox.isSelected());
 
         AiAgent previousAgent = AiAgent.fromSettingsValue(state.getAiAgent());
         AiAgent newAgent = AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
@@ -950,6 +1054,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         containersToolCombo.setSelectedItem(state.getContainersTool());
         severityThresholdCombo.setSelectedItem(DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold()));
         updateSeverityThresholdHint();
+        selfHealingCheckbox.setSelected(state.isSelfHealingEnabled());
         // Set before the agent dropdown, whose listener derives the displayed mode from it
         long generation = ++authModeGeneration;
         authModeChangedByUser = false;
@@ -1044,7 +1149,11 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
 
     /** Wraps help text so long descriptions don't widen the settings panel. */
     static String wrapHelpText(String text) {
-        return "<html><div style='width:" + HELP_TEXT_WIDTH + "px;'>"
+        return wrapHelpText(text, HELP_TEXT_WIDTH);
+    }
+
+    static String wrapHelpText(String text, int widthPx) {
+        return "<html><div style='width:" + widthPx + "px;'>"
                 + StringUtil.escapeXmlEntities(text) + "</div></html>";
     }
 
@@ -1144,6 +1253,8 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         iacCheckbox.setEnabled(enabled);
         containersToolCombo.setEnabled(enabled);
         severityThresholdCombo.setEnabled(enabled);
+        // Disabled signed out or without MCP / a license; the saved choice is kept and comes back with them
+        selfHealingCheckbox.setEnabled(enabled);
     }
 
     private void disableAssistUI(String message, Color color, boolean keepVisible) {

@@ -117,6 +117,7 @@ class RealtimeScannersSettingsComponentTest {
         severityCombo.setSelectedItem(DevAssistSeverityThreshold.HIGH);
         setField(component, "severityThresholdCombo", severityCombo);
         setField(component, "severityThresholdHint", new JBLabel());
+        setField(component, "selfHealingCheckbox", new JBCheckBox());
         setField(component, "aiAgentCombo", new ComboBox<>(new String[]{"GitHub Copilot", "JetBrains AI Assistant"}));
         setField(component, "mcpAuthModeCombo", mockAuthModeCombo(0)); // index 0 = OAuth (default)
         setField(component, "mcpAuthModeHint", new JBLabel());
@@ -1276,5 +1277,118 @@ class RealtimeScannersSettingsComponentTest {
         component.reset();
 
         assertEquals(DevAssistSeverityThreshold.HIGH, severityCombo().getSelectedItem());
+    }
+
+    // ===== Self-Healing (Claude Code in JetBrains): off by default, explicit opt-in =====
+
+    private JBCheckBox selfHealingCheckbox() throws Exception {
+        return getField(component, "selfHealingCheckbox");
+    }
+
+    private void applyPage() {
+        Application mockApp = mock(Application.class);
+        MessageBus mockBus = mock(MessageBus.class);
+        when(mockBus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+        when(mockApp.getMessageBus()).thenReturn(mockBus);
+        when(mockApp.executeOnPooledThread(any(Runnable.class))).thenReturn(null);
+
+        try (MockedStatic<ApplicationManager> appManagerMock = mockStatic(ApplicationManager.class)) {
+            appManagerMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+
+            assertDoesNotThrow(() -> component.apply());
+        }
+    }
+
+    private void stubStateForReset() {
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.isOneAssistLicenseEnabled()).thenReturn(true);
+        when(mockState.isMcpStatusChecked()).thenReturn(true);
+        when(mockState.isMcpEnabled()).thenReturn(true);
+    }
+
+    @Test
+    void selfHealing_CheckboxIsOffByDefault() throws Exception {
+        assertFalse(selfHealingCheckbox().isSelected());
+    }
+
+    @Test
+    void isModified_WhenSelfHealingIsOnlyTurnedOn_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.isSelfHealingEnabled()).thenReturn(false);
+        selfHealingCheckbox().setSelected(true);
+
+        assertTrue(component.isModified());
+    }
+
+    @Test
+    void isModified_WhenSelfHealingIsOnlyTurnedOff_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.isSelfHealingEnabled()).thenReturn(true);
+        selfHealingCheckbox().setSelected(false);
+
+        assertTrue(component.isModified());
+    }
+
+    @Test
+    void isModified_WhenSelfHealingMatchesState_ReturnsFalse() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.isSelfHealingEnabled()).thenReturn(true);
+        selfHealingCheckbox().setSelected(true);
+
+        assertFalse(component.isModified());
+    }
+
+    @Test
+    void apply_PersistsSelfHealingOptIn() throws Exception {
+        selfHealingCheckbox().setSelected(true);
+
+        applyPage();
+
+        verify(mockState).setSelfHealingEnabled(true);
+    }
+
+    @Test
+    void apply_PersistsSelfHealingStayingOff() {
+        applyPage();
+
+        verify(mockState).setSelfHealingEnabled(false);
+        verify(mockState, never()).setSelfHealingEnabled(true);
+    }
+
+    @Test
+    void reset_ShowsTheSavedSelfHealingChoice() throws Exception {
+        stubStateForReset();
+        when(mockState.isSelfHealingEnabled()).thenReturn(true);
+        component.reset();
+        assertTrue(selfHealingCheckbox().isSelected());
+
+        when(mockState.isSelfHealingEnabled()).thenReturn(false);
+        component.reset();
+        assertFalse(selfHealingCheckbox().isSelected());
+    }
+
+    @Test
+    void selfHealingCheckbox_FollowsTheScannerControlsEnabledState() throws Exception {
+        invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, false);
+        assertFalse(selfHealingCheckbox().isEnabled(), "disabled signed out / without MCP or a license");
+
+        invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, true);
+        assertTrue(selfHealingCheckbox().isEnabled());
+    }
+
+    @Test
+    void selfHealingChoice_IsKeptWhenTheControlsAreDisabled() throws Exception {
+        selfHealingCheckbox().setSelected(true);
+
+        invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, false);
+
+        assertTrue(selfHealingCheckbox().isSelected(), "the user's choice must survive a signed-out / no-MCP page");
     }
 }

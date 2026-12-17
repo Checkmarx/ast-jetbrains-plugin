@@ -18,6 +18,7 @@ import com.checkmarx.intellij.devassist.configuration.mcp.McpAuthMode;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpConfigUnreadableException;
 import com.checkmarx.intellij.devassist.configuration.mcp.McpSettingsInjector;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.claude.ClaudeDevAssistPluginManager;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -162,6 +163,7 @@ class CxOneAssistComponentTest {
         severityCombo.setSelectedItem(DevAssistSeverityThreshold.HIGH);
         setField(component, "severityThresholdCombo", severityCombo);
         setField(component, "severityThresholdHint", new JBLabel());
+        setField(component, "selfHealingCheckbox", new JBCheckBox());
         setField(component, "aiAgentCombo", mockCombo("GitHub Copilot"));
         setField(component, "mcpAuthModeCombo", mockAuthModeCombo(0)); // index 0 = OAuth (default)
         setField(component, "mcpAuthModeHint", new JBLabel());
@@ -3595,5 +3597,230 @@ class CxOneAssistComponentTest {
         resetWithSeverityInState(null);
 
         assertEquals(DevAssistSeverityThreshold.HIGH, severityCombo().getSelectedItem());
+    }
+
+    // ===== Self-Healing (Claude Code in JetBrains): off by default, explicit opt-in =====
+
+    private JBCheckBox selfHealingCheckbox() throws Exception {
+        return (JBCheckBox) getField(component, "selfHealingCheckbox");
+    }
+
+    private void applyPage() throws Exception {
+        Application mockApp = mock(Application.class);
+        MessageBus mockBus = mock(MessageBus.class);
+        when(mockApp.getMessageBus()).thenReturn(mockBus);
+        when(mockBus.syncPublisher(any())).thenReturn(mock(SettingsListener.class));
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class);
+             MockedStatic<ApplicationManager> appMgrMock = mockStatic(ApplicationManager.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            appMgrMock.when(ApplicationManager::getApplication).thenReturn(mockApp);
+            component.apply();
+        }
+    }
+
+    @Test
+    void selfHealing_CheckboxIsOffByDefault() throws Exception {
+        assertFalse(selfHealingCheckbox().isSelected());
+    }
+
+    @Test
+    void isModified_WhenSelfHealingIsOnlyTurnedOn_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.isSelfHealingEnabled()).thenReturn(false);
+        selfHealingCheckbox().setSelected(true);
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            assertTrue(component.isModified());
+        }
+    }
+
+    @Test
+    void isModified_WhenSelfHealingIsOnlyTurnedOff_ReturnsTrue() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.isSelfHealingEnabled()).thenReturn(true);
+        selfHealingCheckbox().setSelected(false);
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            assertTrue(component.isModified());
+        }
+    }
+
+    @Test
+    void isModified_WhenSelfHealingMatchesState_ReturnsFalse() throws Exception {
+        when(mockState.getContainersTool()).thenReturn("docker");
+        when(mockState.getAiAgent()).thenReturn("GITHUB_COPILOT");
+        when(mockState.getDevAssistSeverityThreshold()).thenReturn("HIGH");
+        when(mockState.isSelfHealingEnabled()).thenReturn(true);
+        selfHealingCheckbox().setSelected(true);
+
+        try (MockedStatic<GlobalSettingsState> stateMock = mockStatic(GlobalSettingsState.class)) {
+            stateMock.when(GlobalSettingsState::getInstance).thenReturn(mockState);
+            assertFalse(component.isModified());
+        }
+    }
+
+    @Test
+    void apply_PersistsSelfHealingOptIn() throws Exception {
+        selfHealingCheckbox().setSelected(true);
+
+        applyPage();
+
+        verify(mockState).setSelfHealingEnabled(true);
+    }
+
+    @Test
+    void apply_PersistsSelfHealingStayingOff() throws Exception {
+        applyPage();
+
+        verify(mockState).setSelfHealingEnabled(false);
+        verify(mockState, never()).setSelfHealingEnabled(true);
+    }
+
+    @Test
+    void reset_ShowsTheSavedSelfHealingChoice() throws Exception {
+        when(mockState.isSelfHealingEnabled()).thenReturn(true);
+        resetWithSeverityInState("HIGH");
+        assertTrue(selfHealingCheckbox().isSelected());
+
+        when(mockState.isSelfHealingEnabled()).thenReturn(false);
+        resetWithSeverityInState("HIGH");
+        assertFalse(selfHealingCheckbox().isSelected());
+    }
+
+    @Test
+    void selfHealingCheckbox_FollowsTheScannerControlsEnabledState() throws Exception {
+        invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, false);
+        assertFalse(selfHealingCheckbox().isEnabled(), "disabled signed out / without MCP or a license");
+
+        invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, true);
+        assertTrue(selfHealingCheckbox().isEnabled());
+    }
+
+    @Test
+    void selfHealingChoice_IsKeptWhenTheControlsAreDisabled() throws Exception {
+        selfHealingCheckbox().setSelected(true);
+
+        invokePrivate(component, "setScannerControlsEnabled", new Class<?>[]{boolean.class}, false);
+
+        assertTrue(selfHealingCheckbox().isSelected(), "the user's choice must survive a signed-out / no-MCP page");
+    }
+
+    // ===== Dev Assist install link =====
+
+    private CxLinkLabel injectInstallControls() throws Exception {
+        CxLinkLabel link = mock(CxLinkLabel.class);
+        setField(component, "installPluginLink", link);
+        Class<?> inlineStatus = Class.forName("com.checkmarx.intellij.devassist.ui.settings.AssistSettingsComponent$InlineStatus");
+        java.lang.reflect.Constructor<?> constructor = inlineStatus.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        setField(component, "devAssistStatus", constructor.newInstance());
+        return link;
+    }
+
+    private static ClaudeDevAssistPluginManager.Status installStatus(ClaudeDevAssistPluginManager.Kind kind, String text) {
+        ClaudeDevAssistPluginManager.Status status = mock(ClaudeDevAssistPluginManager.Status.class);
+        when(status.getKind()).thenReturn(kind);
+        when(status.getText()).thenReturn(text);
+        return status;
+    }
+
+    private java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> clickInstall(boolean started) throws Exception {
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<ClaudeDevAssistPluginManager.Status>> callback =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try (MockedStatic<ClaudeDevAssistPluginManager> manager = mockStatic(ClaudeDevAssistPluginManager.class)) {
+            manager.when(() -> ClaudeDevAssistPluginManager.installFromSettings(any())).thenAnswer(invocation -> {
+                callback.set(invocation.getArgument(0));
+                return started;
+            });
+            invokePrivate(component, "installClaudePlugin", new Class<?>[]{});
+        }
+        return callback.get();
+    }
+
+    private Object installStatusLine() throws Exception {
+        return getField(component, "devAssistStatus");
+    }
+
+    private void stopInstallStatusTimer() throws Exception {
+        Object timer = getField(installStatusLine(), "timer");
+        if (timer instanceof javax.swing.Timer) {
+            ((javax.swing.Timer) timer).stop();
+        }
+    }
+
+    @Test
+    void installLink_IsDisabledWhileTheInstallRunsAndEnabledAgainOnSuccess() throws Exception {
+        CxLinkLabel link = injectInstallControls();
+
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        verify(link).setEnabled(false);
+
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+        verify(link, never()).setEnabled(true);
+
+        try {
+            callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.SUCCESS, "Installed"));
+            verify(link).setEnabled(true);
+        } finally {
+            stopInstallStatusTimer();
+        }
+    }
+
+    @Test
+    void installLink_IsEnabledAgainWhenTheInstallFails() throws Exception {
+        CxLinkLabel link = injectInstallControls();
+
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.ERROR, "Install failed"));
+
+        verify(link).setEnabled(true);
+        JBLabel label = (JBLabel) getField(installStatusLine(), "label");
+        assertTrue(label.isVisible());
+        assertTrue(label.getText().contains("Install failed"));
+    }
+
+    @Test
+    void installClick_LeavesTheLinkAloneWhenAnInstallIsAlreadyRunning() throws Exception {
+        CxLinkLabel link = injectInstallControls();
+
+        clickInstall(false);
+
+        verify(link, never()).setEnabled(anyBoolean());
+    }
+
+    @Test
+    void installProgress_StaysVisibleUntilTheFinalStatus() throws Exception {
+        injectInstallControls();
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+
+        callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.PROGRESS, "Installing..."));
+
+        JBLabel label = (JBLabel) getField(installStatusLine(), "label");
+        assertTrue(label.isVisible());
+        assertTrue(label.getText().contains("Installing..."));
+        assertNull(getField(installStatusLine(), "timer"), "progress must not start the 5 second auto-hide");
+    }
+
+    @Test
+    void installSuccess_HidesItselfAfterAWhile() throws Exception {
+        injectInstallControls();
+        java.util.function.Consumer<ClaudeDevAssistPluginManager.Status> callback = clickInstall(true);
+
+        try {
+            callback.accept(installStatus(ClaudeDevAssistPluginManager.Kind.SUCCESS, "Installed"));
+
+            Object timer = getField(installStatusLine(), "timer");
+            assertTrue(timer instanceof javax.swing.Timer && ((javax.swing.Timer) timer).isRunning());
+        } finally {
+            stopInstallStatusTimer();
+        }
     }
 }
