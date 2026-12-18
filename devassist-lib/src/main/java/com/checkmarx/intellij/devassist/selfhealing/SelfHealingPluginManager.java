@@ -5,11 +5,11 @@ import com.checkmarx.intellij.common.resources.Resource;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.diagnostic.Logger;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -23,19 +23,32 @@ import java.util.stream.Collectors;
  * and Codex), with the same decisions and messages as the VS Code extension. Results are reported as an inline
  * status line in the settings page, not as balloons, so the user sees them where they clicked.
  * <p>
- * The agents in use are the ones whose CLI is installed or that already have the plugin. Nothing here runs on the
- * EDT; reports are delivered on the EDT.
+ * The settings page has one install link per agent. Nothing here runs on the EDT; reports are delivered on the EDT.
  * <ul>
- *   <li>Turning Self-Healing on: plugin ready (success), or plugin not installed (error).</li>
- *   <li>Install link: already installed, CLI not installed, installed, or failed.</li>
+ *   <li>Turning Self-Healing on: plugin ready (success), or plugin not installed (error) for the agents in use,
+ *   which are the ones whose CLI is installed or that already have the plugin.</li>
+ *   <li>Install link of one agent: already installed (with the Self-Healing state), CLI not installed, installed,
+ *   or failed.</li>
  * </ul>
  */
 public final class SelfHealingPluginManager {
 
     private static final Logger LOG = Utils.getLogger(SelfHealingPluginManager.class);
 
-    private static final List<SelfHealingAssistant> ASSISTANTS =
-            Collections.unmodifiableList(Arrays.asList(new ClaudeAssistant(), new CodexAssistant()));
+    /** The agents that have an install link in the settings page. */
+    public enum Agent {
+        CLAUDE(new ClaudeAssistant()),
+        CODEX(new CodexAssistant());
+
+        private final SelfHealingAssistant assistant;
+
+        Agent(SelfHealingAssistant assistant) {
+            this.assistant = assistant;
+        }
+    }
+
+    private static final List<SelfHealingAssistant> ASSISTANTS = Collections.unmodifiableList(
+            Arrays.stream(Agent.values()).map(agent -> agent.assistant).collect(Collectors.toList()));
 
     private static final long INSTALL_TIMEOUT_SECONDS = 180;
     private static final AtomicBoolean INSTALL_RUNNING = new AtomicBoolean();
@@ -44,7 +57,7 @@ public final class SelfHealingPluginManager {
     private SelfHealingPluginManager() {
     }
 
-    /** How a status line is shown: progress (gray), success (green) or error (red). */
+    /** How a status line is shown: progress (amber), success (green) or error (red). */
     public enum Kind { PROGRESS, SUCCESS, ERROR }
 
     /** One inline status line for the settings page. */
@@ -66,8 +79,8 @@ public final class SelfHealingPluginManager {
         }
     }
 
-    /** The "Install Checkmarx Dev Assist Plugin" link. {@code onStatus} is called on the EDT. */
-    public static boolean installFromSettings(Consumer<Status> onStatus) {
+    /** The "Install Checkmarx Dev Assist Plugin" link of one agent. {@code onStatus} is called on the EDT. */
+    public static boolean installFromSettings(Agent agent, Consumer<Status> onStatus) {
         if (!INSTALL_RUNNING.compareAndSet(false, true)) {
             LOG.info("Checkmarx Dev Assist plugin install is already running; ignoring the request");
             return false;
@@ -75,7 +88,7 @@ public final class SelfHealingPluginManager {
         try {
             ApplicationManager.getApplication().executeOnPooledThread(() -> {
                 try {
-                    install(onStatus, ASSISTANTS);
+                    install(onStatus, agent.assistant);
                 } finally {
                     INSTALL_RUNNING.set(false);
                 }
@@ -112,32 +125,24 @@ public final class SelfHealingPluginManager {
         }
     }
 
-    /** Install for every agent in use. A failure for one agent does not stop the others. Runs off the EDT. */
-    static void install(Consumer<Status> onStatus, List<SelfHealingAssistant> assistants) {
-        List<SelfHealingAssistant> agents = agentsInUse(assistants);
-        if (agents.isEmpty()) {
-            LOG.info("No AI agent CLI is installed on this machine; the Checkmarx Dev Assist plugin was not installed");
-            report(onStatus, Kind.ERROR, Bundle.message(Resource.DEV_ASSIST_PLUGIN_CLI_NOT_INSTALLED, names(assistants)));
-            return;
-        }
-        boolean allInstalled = agents.stream().allMatch(SelfHealingAssistant::isPluginInstalled);
-        List<Status> results = new ArrayList<>();
-        for (SelfHealingAssistant agent : agents) {
-            results.add(install(agent, onStatus));
-        }
-        Kind kind = results.stream().anyMatch(r -> r.getKind() == Kind.ERROR) ? Kind.ERROR : Kind.SUCCESS;
-        String text = results.stream().map(Status::getText).collect(Collectors.joining(" "));
-        report(onStatus, kind, allInstalled ? text + " " + selfHealingState() : text);
+    /**
+     * Install for one agent: already installed (with the Self-Healing state), else CLI check, then the install
+     * commands. Runs off the EDT.
+     */
+    static void install(Consumer<Status> onStatus, SelfHealingAssistant agent) {
+        report(onStatus, install(agent, onStatus));
     }
 
-    /** One agent: already installed, else CLI check, then the install commands. The result is not reported here. */
     private static Status install(SelfHealingAssistant agent, Consumer<Status> onStatus) {
         try {
             if (agent.isPluginInstalled()) {
-                LOG.info("Checkmarx Dev Assist plugin is already installed for " + agent.getName());
-                return new Status(Kind.SUCCESS, Bundle.message(Resource.DEV_ASSIST_PLUGIN_ALREADY_INSTALLED, agent.getName()));
+                return alreadyInstalled(agent);
             }
-            report(onStatus, Kind.PROGRESS, Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALLING, agent.getName()));
+            if (!AssistantCli.isAvailable(agent)) {
+                LOG.info(agent.getName() + " CLI is not installed on this machine; the Checkmarx Dev Assist plugin was not installed");
+                return new Status(Kind.ERROR, Bundle.message(Resource.DEV_ASSIST_PLUGIN_CLI_NOT_INSTALLED, agent.getName()));
+            }
+            report(onStatus, new Status(Kind.PROGRESS, Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALLING, agent.getName())));
             List<List<String>> commands = agent.getInstallCommands();
             AssistantCli.Result last = null;
             for (int i = 0; i < commands.size(); i++) {
@@ -151,7 +156,7 @@ public final class SelfHealingPluginManager {
                 return new Status(Kind.SUCCESS, Bundle.message(agent.getInstalledMessage()));
             }
             if (last != null && isAlreadyInstalledOutput(last.output)) {
-                return new Status(Kind.SUCCESS, Bundle.message(Resource.DEV_ASSIST_PLUGIN_ALREADY_INSTALLED, agent.getName()));
+                return alreadyInstalled(agent);
             }
             LOG.warn(last != null && last.timedOut
                     ? agent.getName() + " did not finish installing the Checkmarx Dev Assist plugin within "
@@ -164,6 +169,12 @@ public final class SelfHealingPluginManager {
             LOG.warn("Checkmarx Dev Assist plugin install for " + agent.getName() + " failed", e);
         }
         return new Status(Kind.ERROR, Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_FAILED, agent.getName()));
+    }
+
+    private static Status alreadyInstalled(SelfHealingAssistant agent) {
+        LOG.info("Checkmarx Dev Assist plugin is already installed for " + agent.getName());
+        return new Status(Kind.SUCCESS, Bundle.message(Resource.DEV_ASSIST_PLUGIN_ALREADY_INSTALLED, agent.getName())
+                + " " + selfHealingState(agent));
     }
 
     /** The agents whose CLI is installed or that already have the plugin. */
@@ -182,17 +193,21 @@ public final class SelfHealingPluginManager {
         return output != null && ALREADY_INSTALLED.matcher(output).find();
     }
 
-    private static String selfHealingState() {
+    private static String selfHealingState(SelfHealingAssistant agent) {
         return GlobalSettingsState.getInstance().isSelfHealingEnabled()
-                ? Bundle.message(Resource.DEV_ASSIST_SELF_HEALING_ACTIVE)
-                : Bundle.message(Resource.DEV_ASSIST_SELF_HEALING_OFF);
+                ? Bundle.message(Resource.DEV_ASSIST_SELF_HEALING_ACTIVE, agent.getName())
+                : Bundle.message(Resource.DEV_ASSIST_SELF_HEALING_OFF, agent.getName());
+    }
+
+    private static void report(Consumer<Status> onStatus, Kind kind, String text) {
+        report(onStatus, new Status(kind, text));
     }
 
     /** Delivers a status on the EDT. */
-    private static void report(Consumer<Status> onStatus, Kind kind, String text) {
+    private static void report(Consumer<Status> onStatus, Status status) {
         if (onStatus == null) {
             return;
         }
-        ApplicationManager.getApplication().invokeLater(() -> onStatus.accept(new Status(kind, text)));
+        ApplicationManager.getApplication().invokeLater(() -> onStatus.accept(status), ModalityState.any());
     }
 }

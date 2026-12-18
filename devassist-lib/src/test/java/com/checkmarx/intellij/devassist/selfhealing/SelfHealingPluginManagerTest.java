@@ -5,6 +5,7 @@ import com.checkmarx.intellij.common.resources.Resource;
 import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -79,20 +80,28 @@ class SelfHealingPluginManagerTest {
 
     private static List<String> run(List<SelfHealingAssistant> assistants, boolean install, Answer<AssistantCli.Result> cliRun,
                                     List<List<String>> executed) {
+        return run(assistants, install, cliRun, executed, true);
+    }
+
+    private static List<String> run(List<SelfHealingAssistant> assistants, boolean install, Answer<AssistantCli.Result> cliRun,
+                                    List<List<String>> executed, boolean selfHealingEnabled) {
         Application application = mock(Application.class);
         doAnswer(invocation -> {
             ((Runnable) invocation.getArgument(0)).run();
             return null;
-        }).when(application).invokeLater(any(Runnable.class));
+        }).when(application).invokeLater(any(Runnable.class), any(ModalityState.class));
         GlobalSettingsState settings = mock(GlobalSettingsState.class);
-        when(settings.isSelfHealingEnabled()).thenReturn(true);
+        when(settings.isSelfHealingEnabled()).thenReturn(selfHealingEnabled);
 
+        ModalityState anyModality = mock(ModalityState.class);
         try (MockedStatic<ApplicationManager> applicationManager = mockStatic(ApplicationManager.class);
+             MockedStatic<ModalityState> modality = mockStatic(ModalityState.class);
              MockedStatic<GlobalSettingsState> state = mockStatic(GlobalSettingsState.class);
              MockedStatic<Bundle> bundle = mockStatic(Bundle.class, invocation -> Arrays.stream(invocation.getArguments())
                      .map(String::valueOf).collect(Collectors.joining("|")));
              MockedStatic<AssistantCli> cli = mockStatic(AssistantCli.class)) {
             applicationManager.when(ApplicationManager::getApplication).thenReturn(application);
+            modality.when(ModalityState::any).thenReturn(anyModality);
             state.when(GlobalSettingsState::getInstance).thenReturn(settings);
             cli.when(() -> AssistantCli.isAvailable(any())).thenAnswer(invocation ->
                     ((FakeAssistant) invocation.getArgument(0)).cli);
@@ -104,7 +113,7 @@ class SelfHealingPluginManagerTest {
             List<String> statuses = new ArrayList<>();
             Consumer<SelfHealingPluginManager.Status> collect = status -> statuses.add(describe(status));
             if (install) {
-                SelfHealingPluginManager.install(collect, assistants);
+                SelfHealingPluginManager.install(collect, assistants.get(0));
             } else {
                 SelfHealingPluginManager.checkPlugin(collect, assistants);
             }
@@ -163,58 +172,40 @@ class SelfHealingPluginManagerTest {
         List<String> statuses = install(Collections.singletonList(new FakeAssistant("Codex", false, true)),
                 invocation -> new AssistantCli.Result(false, false, "Error: plugin is ALREADY INSTALLED"));
 
-        assertEquals("SUCCESS:DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Codex", statuses.get(1));
+        assertEquals("SUCCESS:DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Codex DEV_ASSIST_SELF_HEALING_ACTIVE|Codex", statuses.get(1));
     }
 
     @Test
-    @DisplayName("install_InstallsOnlyForTheAgentsInUseAndDoesNotRunTheCliForInstalledOnes")
-    void install_InstallsOnlyForTheAgentsInUseAndDoesNotRunTheCliForInstalledOnes() {
+    @DisplayName("install_DoesNotRunTheCliAndReportsTheSelfHealingStateWhenThePluginIsAlreadyInstalled")
+    void install_DoesNotRunTheCliAndReportsTheSelfHealingStateWhenThePluginIsAlreadyInstalled() {
         List<List<String>> executed = new ArrayList<>();
 
-        List<String> statuses = run(Arrays.asList(new FakeAssistant("Claude Code", true, true),
-                new FakeAssistant("Codex", false, true), new FakeAssistant("Gemini", false, false)), true, OK, executed);
-
-        assertEquals(2, executed.size());
-        assertEquals(Arrays.asList("PROGRESS:DEV_ASSIST_PLUGIN_INSTALLING|Codex",
-                "SUCCESS:DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Claude Code CLAUDE_PLUGIN_INSTALLED"), statuses);
-    }
-
-    @Test
-    @DisplayName("install_OneAgentFailingDoesNotStopTheOthers")
-    void install_OneAgentFailingDoesNotStopTheOthers() {
-        List<List<String>> executed = new ArrayList<>();
-        int[] calls = {0};
-
-        List<String> statuses = run(Arrays.asList(new FakeAssistant("Claude Code", false, true),
-                new FakeAssistant("Codex", false, true)), true,
-                invocation -> new AssistantCli.Result(calls[0]++ >= 2, false, ""), executed);
-
-        assertEquals(4, executed.size());
-        assertEquals(Arrays.asList("PROGRESS:DEV_ASSIST_PLUGIN_INSTALLING|Claude Code",
-                "PROGRESS:DEV_ASSIST_PLUGIN_INSTALLING|Codex",
-                "ERROR:DEV_ASSIST_PLUGIN_INSTALL_FAILED|Claude Code CLAUDE_PLUGIN_INSTALLED"), statuses);
-    }
-
-    @Test
-    @DisplayName("install_AddsTheSelfHealingStateWhenEveryAgentAlreadyHasThePlugin")
-    void install_AddsTheSelfHealingStateWhenEveryAgentAlreadyHasThePlugin() {
-        List<String> statuses = install(Arrays.asList(new FakeAssistant("Claude Code", true, false),
-                new FakeAssistant("Codex", true, true)), OK);
-
-        assertEquals(Collections.singletonList("SUCCESS:DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Claude Code "
-                + "DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Codex DEV_ASSIST_SELF_HEALING_ACTIVE"), statuses);
-    }
-
-    @Test
-    @DisplayName("install_ReportsNoCliWhenNoAgentIsInUse")
-    void install_ReportsNoCliWhenNoAgentIsInUse() {
-        List<List<String>> executed = new ArrayList<>();
-
-        List<String> statuses = run(Arrays.asList(new FakeAssistant("Claude Code", false, false),
-                new FakeAssistant("Codex", false, false)), true, OK, executed);
+        List<String> statuses = run(Collections.singletonList(new FakeAssistant("Claude Code", true, false)), true, OK, executed);
 
         assertTrue(executed.isEmpty());
-        assertEquals(Collections.singletonList("ERROR:DEV_ASSIST_PLUGIN_CLI_NOT_INSTALLED|Claude Code, Codex"), statuses);
+        assertEquals(Collections.singletonList(
+                "SUCCESS:DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Claude Code DEV_ASSIST_SELF_HEALING_ACTIVE|Claude Code"), statuses);
+    }
+
+    @Test
+    @DisplayName("install_AlreadyInstalledSaysSelfHealingIsOffWhenItIsTurnedOff")
+    void install_AlreadyInstalledSaysSelfHealingIsOffWhenItIsTurnedOff() {
+        List<String> statuses = run(Collections.singletonList(new FakeAssistant("Codex", true, true)), true, OK,
+                new ArrayList<>(), false);
+
+        assertEquals(Collections.singletonList(
+                "SUCCESS:DEV_ASSIST_PLUGIN_ALREADY_INSTALLED|Codex DEV_ASSIST_SELF_HEALING_OFF|Codex"), statuses);
+    }
+
+    @Test
+    @DisplayName("install_ReportsNoCliWhenTheAgentCliIsNotInstalled")
+    void install_ReportsNoCliWhenTheAgentCliIsNotInstalled() {
+        List<List<String>> executed = new ArrayList<>();
+
+        List<String> statuses = run(Collections.singletonList(new FakeAssistant("Codex", false, false)), true, OK, executed);
+
+        assertTrue(executed.isEmpty());
+        assertEquals(Collections.singletonList("ERROR:DEV_ASSIST_PLUGIN_CLI_NOT_INSTALLED|Codex"), statuses);
     }
 
     @Test
@@ -259,13 +250,13 @@ class SelfHealingPluginManagerTest {
                      invocation -> invocation.getMethod().getName().equals("install") ? null : invocation.callRealMethod())) {
             applicationManager.when(ApplicationManager::getApplication).thenReturn(application);
 
-            assertTrue(SelfHealingPluginManager.installFromSettings(ignored -> { }));
-            assertFalse(SelfHealingPluginManager.installFromSettings(ignored -> fail("a second install must not start")));
+            assertTrue(SelfHealingPluginManager.installFromSettings(SelfHealingPluginManager.Agent.CLAUDE, ignored -> { }));
+            assertFalse(SelfHealingPluginManager.installFromSettings(SelfHealingPluginManager.Agent.CLAUDE, ignored -> fail("a second install must not start")));
             assertEquals(1, queued.size());
 
             queued.get(0).run();
 
-            assertTrue(SelfHealingPluginManager.installFromSettings(ignored -> { }));
+            assertTrue(SelfHealingPluginManager.installFromSettings(SelfHealingPluginManager.Agent.CLAUDE, ignored -> { }));
         }
     }
 

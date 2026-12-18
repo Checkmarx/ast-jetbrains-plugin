@@ -102,6 +102,7 @@ public final class McpInstallService implements StartupActivity.DumbAware {
             LOG.debug("MCP auto-install skipped: the selected AI assistant's plugin is not installed.");
             return null;
         }
+        McpSettingsInjector.migrateLegacyServerNames();
         McpHandoff handoff = newConfiguredHandoff(token, state, session, snapshot);
         if (handoff == null) {
             LOG.debug("MCP auto-install skipped: the login session changed while it was starting.");

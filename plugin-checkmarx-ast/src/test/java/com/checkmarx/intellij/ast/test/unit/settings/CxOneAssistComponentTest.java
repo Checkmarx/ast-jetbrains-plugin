@@ -3716,7 +3716,8 @@ class CxOneAssistComponentTest {
 
     private CxLinkLabel injectInstallControls() throws Exception {
         CxLinkLabel link = mock(CxLinkLabel.class);
-        setField(component, "installPluginLink", link);
+        setField(component, "installClaudePluginLink", link);
+        setField(component, "installCodexPluginLink", mock(CxLinkLabel.class));
         Class<?> inlineStatus = Class.forName("com.checkmarx.intellij.devassist.ui.settings.AssistSettingsComponent$InlineStatus");
         java.lang.reflect.Constructor<?> constructor = inlineStatus.getDeclaredConstructor();
         constructor.setAccessible(true);
@@ -3735,11 +3736,12 @@ class CxOneAssistComponentTest {
         java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<SelfHealingPluginManager.Status>> callback =
                 new java.util.concurrent.atomic.AtomicReference<>();
         try (MockedStatic<SelfHealingPluginManager> manager = mockStatic(SelfHealingPluginManager.class)) {
-            manager.when(() -> SelfHealingPluginManager.installFromSettings(any())).thenAnswer(invocation -> {
-                callback.set(invocation.getArgument(0));
+            manager.when(() -> SelfHealingPluginManager.installFromSettings(any(), any())).thenAnswer(invocation -> {
+                callback.set(invocation.getArgument(1));
                 return started;
             });
-            invokePrivate(component, "installPlugin", new Class<?>[]{});
+            invokePrivate(component, "installPlugin", new Class<?>[]{SelfHealingPluginManager.Agent.class},
+                    SelfHealingPluginManager.Agent.CLAUDE);
         }
         return callback.get();
     }

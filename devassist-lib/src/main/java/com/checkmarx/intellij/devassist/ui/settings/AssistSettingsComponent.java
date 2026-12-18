@@ -107,10 +107,13 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
 
     /** Checkmarx Self-Healing for Claude Code and Codex in JetBrains. Off by default; saved in {@link GlobalSettingsState}. */
     private final JBCheckBox selfHealingCheckbox = new JBCheckBox(Bundle.message(Resource.SELF_HEALING_CHECKBOX));
-    /** Inline status under the Dev Assist install link (red = error, green = ok, gray = running). */
+    /** Inline status under the Dev Assist install links (red = error, green = ok, amber = running). */
     private final InlineStatus devAssistStatus = new InlineStatus();
-    private final CxLinkLabel installPluginLink = new CxLinkLabel(
-            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK), e -> installPlugin());
+    private static final JBColor AMBER = new JBColor(new Color(0xB36B00), new Color(0xFFB000));
+    private final CxLinkLabel installClaudePluginLink = new CxLinkLabel(
+            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK_CLAUDE), e -> installPlugin(SelfHealingPluginManager.Agent.CLAUDE));
+    private final CxLinkLabel installCodexPluginLink = new CxLinkLabel(
+            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK_CODEX), e -> installPlugin(SelfHealingPluginManager.Agent.CODEX));
     /** Inline status under the Self-Healing checkbox: the result of the turn-on check. */
     private final InlineStatus selfHealingStatus = new InlineStatus();
 
@@ -311,7 +314,8 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.DEV_ASSIST_PLUGIN_TITLE))), "split 2, span, gaptop 10");
         mainPanel.add(new JSeparator(), "growx, wrap");
         mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.DEV_ASSIST_PLUGIN_DESCRIPTION))), "span, wrap, gapleft 15");
-        mainPanel.add(installPluginLink, "wrap, gapleft 15");
+        mainPanel.add(installClaudePluginLink, "wrap, gapleft 15");
+        mainPanel.add(installCodexPluginLink, "wrap, gapleft 15");
         mainPanel.add(devAssistStatus.label, "span, wrap, gapleft 15");
 
         // MCP sections follow VS Code's order and are shown signed in and signed out alike
@@ -356,22 +360,23 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mcpAuthModeCombo.addActionListener(e -> onAuthModeSelected());
     }
 
-    /**
-     * Manual MCP installation invoked by the "Install MCP" link.
-     * Provides inline status feedback (successfully saved, already up to date, or installation failure).
-     * While signed out it only says that sign-in is required.
-     */
-    private void installPlugin() {
-        if (SelfHealingPluginManager.installFromSettings(this::showInstallStatus)) {
-            installPluginLink.setEnabled(false);
+    /** The "Install Checkmarx Dev Assist Plugin" link of one agent. Both links stay disabled while an install runs. */
+    private void installPlugin(SelfHealingPluginManager.Agent agent) {
+        if (SelfHealingPluginManager.installFromSettings(agent, this::showInstallStatus)) {
+            setInstallLinksEnabled(false);
         }
     }
 
     private void showInstallStatus(SelfHealingPluginManager.Status status) {
         showInlineStatus(devAssistStatus, status);
         if (status.getKind() != SelfHealingPluginManager.Kind.PROGRESS) {
-            installPluginLink.setEnabled(true);
+            setInstallLinksEnabled(true);
         }
+    }
+
+    private void setInstallLinksEnabled(boolean enabled) {
+        installClaudePluginLink.setEnabled(enabled);
+        installCodexPluginLink.setEnabled(enabled);
     }
 
     /**
@@ -391,7 +396,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
                 color = JBColor.GREEN;
                 break;
             default:
-                color = JBColor.GRAY;
+                color = AMBER;
                 break;
         }
         inline.show(status.getText(), color, status.getKind() == SelfHealingPluginManager.Kind.SUCCESS);
