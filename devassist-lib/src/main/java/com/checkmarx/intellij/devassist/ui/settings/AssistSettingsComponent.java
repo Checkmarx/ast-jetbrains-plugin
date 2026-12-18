@@ -118,7 +118,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     private final InlineStatus selfHealingStatus = new InlineStatus();
 
     private final ComboBox<String> aiAgentCombo = new ComboBox<>(
-            Arrays.stream(AiAgent.values()).map(AiAgent::getAgentName).toArray(String[]::new));
+            Arrays.stream(AiAgent.values()).map(AiAgent::getDropdownLabel).toArray(String[]::new));
 
     /** Dropdown item order for the MCP authentication mode combo. */
     private static final McpAuthMode[] AUTH_MODE_ITEMS = {McpAuthMode.OAUTH, McpAuthMode.TOKEN};
@@ -1178,7 +1178,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     }
 
     private static String aiAgentToLabel(String settingsValue) {
-        return AiAgent.fromSettingsValue(settingsValue).getAgentName();
+        return AiAgent.fromSettingsValue(settingsValue).getDropdownLabel();
     }
 
     private DevAssistSeverityThreshold getSelectedSeverityThreshold() {

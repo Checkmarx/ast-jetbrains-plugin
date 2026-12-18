@@ -24,6 +24,15 @@ public interface ChatIntegration {
     boolean isAvailable(@Nullable Project project);
 
     /**
+     * Whether a prompt can be delivered to a chat at all, which may be broader than {@link #isAvailable}
+     * (e.g. another chat standing in for this agent). A failed delivery is reported as "not installed" only
+     * when this is false.
+     */
+    default boolean canDeliverPrompt(@Nullable Project project) {
+        return isAvailable(project);
+    }
+
+    /**
      * Opens this agent's chat and attempts to deliver {@code prompt} to it.
      * Callers rely on this to decide whether to show a fallback notification,
      *

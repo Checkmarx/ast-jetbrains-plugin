@@ -120,7 +120,7 @@ public final class McpInstallService implements StartupActivity.DumbAware {
     /** True only if the agent's plugin is known to be missing; if that can't be checked, startup goes ahead. */
     private static boolean isMissing(@NotNull AiAgent agent, @Nullable Project project) {
         try {
-            return !agent.isInstalled(project);
+            return !agent.chatIntegration().isAvailable(project);
         } catch (RuntimeException e) {
             if (e instanceof ControlFlowException) {
                 throw e;
