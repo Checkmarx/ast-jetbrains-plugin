@@ -256,6 +256,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             state.setDevAssistSeverityThreshold(SETTINGS_STATE.getDevAssistSeverityThreshold());
             state.setAiAgent(SETTINGS_STATE.getAiAgent());
             state.setAiAgentChosenBeforeLogin(SETTINGS_STATE.isAiAgentChosenBeforeLogin());
+            state.setSelfHealingEnabled(SETTINGS_STATE.isSelfHealingEnabled());
+            state.setSelfHealingAgent(SETTINGS_STATE.getSelfHealingAgent());
             state.setMcpAuthMode(SETTINGS_STATE.getMcpAuthMode());
             state.setMcpPendingCleanupAgent(SETTINGS_STATE.getMcpPendingCleanupAgent());
             state.setMcpPendingCleanupId(SETTINGS_STATE.getMcpPendingCleanupId());

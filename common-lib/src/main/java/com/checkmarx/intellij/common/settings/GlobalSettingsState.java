@@ -117,6 +117,10 @@ public class GlobalSettingsState implements PersistentStateComponent<GlobalSetti
     @Attribute("aiAgent")
     private String aiAgent = "";
 
+    /** Agent whose Dev Assist plugin the install link installs ({@code CLAUDE} or {@code CODEX}); empty means Claude. */
+    @Attribute("selfHealingAgent")
+    private String selfHealingAgent = "";
+
     /** MCP authentication mode name ({@code McpAuthMode}); empty means not chosen yet. */
     @Attribute("mcpAuthMode")
     private String mcpAuthMode = "";

@@ -110,15 +110,14 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
     /** Inline status under the Dev Assist install links (red = error, green = ok, amber = running). */
     private final InlineStatus devAssistStatus = new InlineStatus();
     private static final JBColor AMBER = new JBColor(new Color(0xB36B00), new Color(0xFFB000));
-    private final CxLinkLabel installClaudePluginLink = new CxLinkLabel(
-            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK_CLAUDE), e -> installPlugin(SelfHealingPluginManager.Agent.CLAUDE));
-    private final CxLinkLabel installCodexPluginLink = new CxLinkLabel(
-            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK_CODEX), e -> installPlugin(SelfHealingPluginManager.Agent.CODEX));
+    private final CxLinkLabel installPluginLink = new CxLinkLabel(
+            Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_LINK), e -> installPlugin());
+    private boolean pluginInstallRunning;
     /** Inline status under the Self-Healing checkbox: the result of the turn-on check. */
     private final InlineStatus selfHealingStatus = new InlineStatus();
 
     private final ComboBox<String> aiAgentCombo = new ComboBox<>(
-            Arrays.stream(AiAgent.values()).map(AiAgent::getDropdownLabel).toArray(String[]::new));
+            Arrays.stream(AssistantChoice.values()).map(AssistantChoice::label).toArray(String[]::new));
 
     /** Dropdown item order for the MCP authentication mode combo. */
     private static final McpAuthMode[] AUTH_MODE_ITEMS = {McpAuthMode.OAUTH, McpAuthMode.TOKEN};
@@ -299,26 +298,6 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mainPanel.add(severityThresholdIcon, "split 2, gapleft 15");
         mainPanel.add(severityThresholdHint, "wrap");
 
-        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.SELF_HEALING_TITLE))), "split 2, span, gaptop 10");
-        mainPanel.add(new JSeparator(), "growx, wrap");
-        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.SELF_HEALING_DESCRIPTION))), "span, wrap, gapleft 15");
-        mainPanel.add(selfHealingCheckbox, "wrap, gapleft 15");
-        mainPanel.add(selfHealingStatus.label, "span, wrap, gapleft 15");
-        // Only a user click counts: a checkbox set by reset() must not show the install messages again
-        selfHealingCheckbox.addActionListener(e -> {
-            if (selfHealingCheckbox.isSelected()) {
-                SelfHealingPluginManager.onSelfHealingTurnedOn(status -> showInlineStatus(selfHealingStatus, status));
-            }
-        });
-
-        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.DEV_ASSIST_PLUGIN_TITLE))), "split 2, span, gaptop 10");
-        mainPanel.add(new JSeparator(), "growx, wrap");
-        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.DEV_ASSIST_PLUGIN_DESCRIPTION))), "span, wrap, gapleft 15");
-        mainPanel.add(installClaudePluginLink, "wrap, gapleft 15");
-        mainPanel.add(installCodexPluginLink, "wrap, gapleft 15");
-        mainPanel.add(devAssistStatus.label, "span, wrap, gapleft 15");
-
-        // MCP sections follow VS Code's order and are shown signed in and signed out alike
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.AI_AGENT_SECTION_TITLE))), "split 2, span, gaptop 10");
         mainPanel.add(new JSeparator(), "growx, wrap");
         mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.AI_AGENT_DESCRIPTION))), "span, wrap, gapleft 15");
@@ -330,8 +309,29 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         aiAgentCombo.addActionListener(e -> {
             syncAuthModeWithAgent();
             updateMcpAuthModeControls();
+            updateInstallLinkEnabled();
         });
 
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.SELF_HEALING_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JSeparator(), "growx, wrap");
+        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.SELF_HEALING_DESCRIPTION))), "span, wrap, gapleft 15");
+        mainPanel.add(selfHealingCheckbox, "wrap, gapleft 15");
+        mainPanel.add(selfHealingStatus.label, "span, wrap, gapleft 15");
+        // Only a user click counts: a checkbox set by reset() must not show the install messages again
+        selfHealingCheckbox.addActionListener(e -> {
+            SelfHealingPluginManager.Agent agent = selectedChoice().selfHealingAgent;
+            if (selfHealingCheckbox.isSelected() && agent != null) {
+                SelfHealingPluginManager.onSelfHealingTurnedOn(agent, status -> showInlineStatus(selfHealingStatus, status));
+            }
+        });
+
+        mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.DEV_ASSIST_PLUGIN_TITLE))), "split 2, span, gaptop 10");
+        mainPanel.add(new JSeparator(), "growx, wrap");
+        mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.DEV_ASSIST_PLUGIN_DESCRIPTION))), "span, wrap, gapleft 15");
+        mainPanel.add(installPluginLink, "wrap, gapleft 15");
+        mainPanel.add(devAssistStatus.label, "span, wrap, gapleft 15");
+
+        // MCP sections follow VS Code's order and are shown signed in and signed out alike
         mainPanel.add(new JBLabel(formatTitle(Bundle.message(Resource.MCP_SECTION_TITLE))), "split 2, span, gaptop 10");
         mainPanel.add(new JSeparator(), "growx, wrap");
         mainPanel.add(new JBLabel(wrapHelpText(Bundle.message(Resource.MCP_DESCRIPTION))), "span, wrap, gapleft 15");
@@ -360,23 +360,25 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         mcpAuthModeCombo.addActionListener(e -> onAuthModeSelected());
     }
 
-    /** The "Install Checkmarx Dev Assist Plugin" link of one agent. Both links stay disabled while an install runs. */
-    private void installPlugin(SelfHealingPluginManager.Agent agent) {
-        if (SelfHealingPluginManager.installFromSettings(agent, this::showInstallStatus)) {
-            setInstallLinksEnabled(false);
+    /** Installs the Dev Assist plugin for the agent chosen in the dropdown; GitHub Copilot has none. */
+    private void installPlugin() {
+        SelfHealingPluginManager.Agent agent = selectedChoice().selfHealingAgent;
+        if (agent != null && SelfHealingPluginManager.installFromSettings(agent, this::showInstallStatus)) {
+            pluginInstallRunning = true;
+            updateInstallLinkEnabled();
         }
     }
 
     private void showInstallStatus(SelfHealingPluginManager.Status status) {
         showInlineStatus(devAssistStatus, status);
         if (status.getKind() != SelfHealingPluginManager.Kind.PROGRESS) {
-            setInstallLinksEnabled(true);
+            pluginInstallRunning = false;
+            updateInstallLinkEnabled();
         }
     }
 
-    private void setInstallLinksEnabled(boolean enabled) {
-        installClaudePluginLink.setEnabled(enabled);
-        installCodexPluginLink.setEnabled(enabled);
+    private void updateInstallLinkEnabled() {
+        installPluginLink.setEnabled(!pluginInstallRunning && selectedChoice().selfHealingAgent != null);
     }
 
     /**
@@ -461,7 +463,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
 
         log().debug("[CxOneAssist] Manual MCP install started.");
         // Use the current selection, not the persisted values - Apply may not have been clicked yet
-        AiAgent selectedAgent = AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
+        AiAgent selectedAgent = selectedAgent();
         McpAuthMode authMode = selectedAgent.effectiveAuthMode(getSelectedAuthMode());
         if (authMode == McpAuthMode.OAUTH && !canBuildOAuthMcpUrl(credential)) {
             showMcpStatus(Bundle.message(Resource.MCP_OAUTH_TENANT_UNRESOLVED), JBColor.RED);
@@ -841,8 +843,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         ensureState();
         if (!state.isAuthenticated()) {
             // An unfinished switch is finished by the next sign-in, not by a signed-out Apply
-            return !Objects.equals(aiAgentToSettingsValue((String) aiAgentCombo.getSelectedItem()),
-                    AiAgent.fromSettingsValue(state.getAiAgent()).name())
+            return selectedChoice() != savedChoice()
                     || isAuthModeModified();
         }
         return ascaCheckbox.isSelected() != state.isAscaRealtime()
@@ -853,8 +854,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
                 || !Objects.equals(containersToolCombo.getSelectedItem(), state.getContainersTool())
                 || getSelectedSeverityThreshold() != DevAssistSeverityThreshold.fromValue(state.getDevAssistSeverityThreshold())
                 || selfHealingCheckbox.isSelected() != state.isSelfHealingEnabled()
-                || !Objects.equals(aiAgentToSettingsValue((String) aiAgentCombo.getSelectedItem()),
-                        AiAgent.fromSettingsValue(state.getAiAgent()).name())
+                || selectedChoice() != savedChoice()
                 || isAuthModeModified()
                 // An unfinished agent switch: Apply retries it, which needs MCP enabled for the tenant
                 || state.isMcpEnabled() && hasPendingCleanup();
@@ -867,7 +867,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         if (selected == saved) {
             return false;
         }
-        AiAgent agent = AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
+        AiAgent agent = selectedAgent();
         return agent.effectiveAuthMode(selected) != agent.effectiveAuthMode(saved);
     }
 
@@ -898,9 +898,12 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         state.setDevAssistSeverityThreshold(getSelectedSeverityThreshold().name());
         // Saved here, written to the JetBrains onboarding file once SETTINGS_APPLIED is published below
         state.setSelfHealingEnabled(selfHealingCheckbox.isSelected());
+        if (selectedChoice().selfHealingAgent != null) {
+            state.setSelfHealingAgent(selectedChoice().selfHealingAgent.name());
+        }
 
         AiAgent previousAgent = AiAgent.fromSettingsValue(state.getAiAgent());
-        AiAgent newAgent = AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
+        AiAgent newAgent = selectedAgent();
         boolean agentChanged = previousAgent != newAgent;
 
         McpAuthMode previousAuthMode = savedAuthMode();
@@ -1068,7 +1071,7 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         authModeUnsetWhenOpened = savedAuthMode == null;
         authModeDetectionPending = savedAuthMode == null;
         userAuthMode = savedAuthMode();
-        aiAgentCombo.setSelectedItem(aiAgentToLabel(state.getAiAgent()));
+        aiAgentCombo.setSelectedItem(savedChoice().label());
         syncAuthModeWithAgent();
 
         updateAssistState();
@@ -1128,8 +1131,16 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
         selectAuthMode(selectedAgent().supportsMcpOAuth() ? userAuthMode : McpAuthMode.TOKEN);
     }
 
+    private AssistantChoice selectedChoice() {
+        return AssistantChoice.fromLabel((String) aiAgentCombo.getSelectedItem());
+    }
+
+    private AssistantChoice savedChoice() {
+        return AssistantChoice.of(AiAgent.fromSettingsValue(state.getAiAgent()), state.getSelfHealingAgent());
+    }
+
     private AiAgent selectedAgent() {
-        return AiAgent.fromAgentName((String) aiAgentCombo.getSelectedItem());
+        return selectedChoice().agent;
     }
 
     /** JetBrains AI Assistant's MCP client doesn't support OAuth, so it shows Token Based, disabled, with a note. */
@@ -1171,14 +1182,6 @@ public abstract class AssistSettingsComponent implements SettingsComponent, Disp
             log().warn("[CxOneAssist] Cannot derive OAuth MCP URL from the stored credential", e);
             return false;
         }
-    }
-
-    private static String aiAgentToSettingsValue(String label) {
-        return AiAgent.fromAgentName(label).name();
-    }
-
-    private static String aiAgentToLabel(String settingsValue) {
-        return AiAgent.fromSettingsValue(settingsValue).getDropdownLabel();
     }
 
     private DevAssistSeverityThreshold getSelectedSeverityThreshold() {

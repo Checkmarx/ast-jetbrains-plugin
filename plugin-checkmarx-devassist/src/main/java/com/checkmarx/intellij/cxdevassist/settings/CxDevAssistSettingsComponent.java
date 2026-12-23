@@ -202,6 +202,8 @@ public class CxDevAssistSettingsComponent implements SettingsComponent {
             state.setDevAssistSeverityThreshold(globalSettingsState.getDevAssistSeverityThreshold());
             state.setAiAgent(globalSettingsState.getAiAgent());
             state.setAiAgentChosenBeforeLogin(globalSettingsState.isAiAgentChosenBeforeLogin());
+            state.setSelfHealingEnabled(globalSettingsState.isSelfHealingEnabled());
+            state.setSelfHealingAgent(globalSettingsState.getSelfHealingAgent());
             state.setMcpAuthMode(globalSettingsState.getMcpAuthMode());
             state.setMcpPendingCleanupAgent(globalSettingsState.getMcpPendingCleanupAgent());
             state.setMcpPendingCleanupId(globalSettingsState.getMcpPendingCleanupId());

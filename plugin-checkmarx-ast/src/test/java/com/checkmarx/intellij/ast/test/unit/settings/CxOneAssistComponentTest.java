@@ -3716,8 +3716,8 @@ class CxOneAssistComponentTest {
 
     private CxLinkLabel injectInstallControls() throws Exception {
         CxLinkLabel link = mock(CxLinkLabel.class);
-        setField(component, "installClaudePluginLink", link);
-        setField(component, "installCodexPluginLink", mock(CxLinkLabel.class));
+        setField(component, "installPluginLink", link);
+        setField(component, "aiAgentCombo", mockCombo("JetBrains AI (AI Assistant / Air) - Claude"));
         Class<?> inlineStatus = Class.forName("com.checkmarx.intellij.devassist.ui.settings.AssistSettingsComponent$InlineStatus");
         java.lang.reflect.Constructor<?> constructor = inlineStatus.getDeclaredConstructor();
         constructor.setAccessible(true);
@@ -3740,8 +3740,7 @@ class CxOneAssistComponentTest {
                 callback.set(invocation.getArgument(1));
                 return started;
             });
-            invokePrivate(component, "installPlugin", new Class<?>[]{SelfHealingPluginManager.Agent.class},
-                    SelfHealingPluginManager.Agent.CLAUDE);
+            invokePrivate(component, "installPlugin", new Class<?>[]{});
         }
         return callback.get();
     }

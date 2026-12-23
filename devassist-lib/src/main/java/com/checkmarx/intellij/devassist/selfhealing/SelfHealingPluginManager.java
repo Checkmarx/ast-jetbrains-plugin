@@ -37,13 +37,15 @@ public final class SelfHealingPluginManager {
 
     /** The agents that have an install link in the settings page. */
     public enum Agent {
-        CLAUDE(new ClaudeAssistant()),
-        CODEX(new CodexAssistant());
+        CLAUDE(new ClaudeAssistant(), "Claude"),
+        CODEX(new CodexAssistant(), "Codex");
 
         private final SelfHealingAssistant assistant;
+        private final String label;
 
-        Agent(SelfHealingAssistant assistant) {
+        Agent(SelfHealingAssistant assistant, String label) {
             this.assistant = assistant;
+            this.label = label;
         }
     }
 
@@ -104,8 +106,21 @@ public final class SelfHealingPluginManager {
      * Called when the user turns Self-Healing ON: plugin ready (success), or plugin not installed for some agent
      * in use (error). {@code onStatus} is called on the EDT. Never throws.
      */
-    public static void onSelfHealingTurnedOn(Consumer<Status> onStatus) {
-        ApplicationManager.getApplication().executeOnPooledThread(() -> checkPlugin(onStatus, ASSISTANTS));
+    public static void onSelfHealingTurnedOn(Agent agent, Consumer<Status> onStatus) {
+        ApplicationManager.getApplication().executeOnPooledThread(() -> checkAgent(agent, onStatus));
+    }
+
+    static void checkAgent(Agent agent, Consumer<Status> onStatus) {
+        try {
+            if (agent.assistant.isPluginInstalled()) {
+                report(onStatus, Kind.SUCCESS, Bundle.message(Resource.DEV_ASSIST_PLUGIN_READY, agent.label));
+            } else {
+                report(onStatus, Kind.ERROR, Bundle.message(Resource.DEV_ASSIST_PLUGIN_NEEDED, agent.assistant.getName()));
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Self-Healing turn-on check failed", e);
+            report(onStatus, Kind.ERROR, Bundle.message(Resource.DEV_ASSIST_PLUGIN_INSTALL_FAILED, agent.assistant.getName()));
+        }
     }
 
     static void checkPlugin(Consumer<Status> onStatus, List<SelfHealingAssistant> assistants) {
