@@ -10,7 +10,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -26,8 +31,15 @@ class PluginLifecycleHandlerTest {
     private MockedStatic<GlobalSettingsState> mockedGlobalState;
     private MockedStatic<GlobalSettingsSensitiveState> mockedSensitiveState;
 
+    /** Uninstall also leaves the JetBrains onboarding file OFF; it is redirected to a temp home, never the real one. */
+    @TempDir
+    Path tempHome;
+    private String previousHome;
+
     @BeforeEach
     void setUp() {
+        previousHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempHome.toString());
         mockGlobalState = mock(GlobalSettingsState.class);
         mockSensitiveState = mock(GlobalSettingsSensitiveState.class);
         mockedGlobalState = mockStatic(GlobalSettingsState.class);
@@ -40,6 +52,22 @@ class PluginLifecycleHandlerTest {
     void tearDown() {
         mockedGlobalState.close();
         mockedSensitiveState.close();
+        System.setProperty("user.home", previousHome);
+    }
+
+    @Test
+    @DisplayName("clearAuthSession_LeavesTheJetBrainsOnboardingFileWithSelfHealingOff")
+    void testClearAuthSession_LeavesTheJetBrainsOnboardingFileOff() throws Exception {
+        // The user had Self-Healing on; uninstalling signs them out, so the file must say OFF.
+        when(mockGlobalState.isSelfHealingEnabled()).thenReturn(true);
+        when(mockGlobalState.isAuthenticated()).thenReturn(false);
+
+        new PluginLifecycleHandler().clearAuthSession();
+
+        Path file = tempHome.resolve(".checkmarx").resolve("cx-onboarding-jetbrains.properties");
+        String content = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        assertTrue(content.contains("cx_self_healing_enabled=false"), content);
+        assertTrue(content.contains("cx_asca_scanner_enabled=false"), content);
     }
 
     @Test

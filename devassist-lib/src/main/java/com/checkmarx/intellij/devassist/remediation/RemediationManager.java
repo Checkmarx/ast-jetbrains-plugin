@@ -170,7 +170,7 @@ public final class RemediationManager {
             return;
         }
         LOGGER.debug(logContext + " - " + agent.getAgentName() + " not available/failed - " + result.getMessage());
-        if (!agent.isInstalled(project)) {
+        if (!agent.chatIntegration().canDeliverPrompt(project)) {
             showAgentNotInstalledNotification(agent, project);
             return;
         }

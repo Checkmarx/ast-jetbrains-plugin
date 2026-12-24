@@ -16,6 +16,7 @@ import com.checkmarx.intellij.common.utils.Constants;
 import com.checkmarx.intellij.common.utils.InputValidator;
 import com.checkmarx.intellij.common.utils.Utils;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.cxcli.CxCliLoginSyncService;
 import com.checkmarx.intellij.devassist.aiagents.McpSettingsSave;
 import com.checkmarx.intellij.devassist.aiagents.McpSignInSetup;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
@@ -255,6 +256,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             state.setDevAssistSeverityThreshold(SETTINGS_STATE.getDevAssistSeverityThreshold());
             state.setAiAgent(SETTINGS_STATE.getAiAgent());
             state.setAiAgentChosenBeforeLogin(SETTINGS_STATE.isAiAgentChosenBeforeLogin());
+            state.setSelfHealingEnabled(SETTINGS_STATE.isSelfHealingEnabled());
+            state.setSelfHealingAgent(SETTINGS_STATE.getSelfHealingAgent());
             state.setMcpAuthMode(SETTINGS_STATE.getMcpAuthMode());
             state.setMcpPendingCleanupAgent(SETTINGS_STATE.getMcpPendingCleanupAgent());
             state.setMcpPendingCleanupId(SETTINGS_STATE.getMcpPendingCleanupId());
@@ -335,6 +338,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
 
         // Complete post-authentication setup
         completeAuthenticationSetup(String.valueOf(apiKeyField.getPassword()));
+        // Sign-in succeeded: give the cx CLI this API key (the stored one is only written on Apply)
+        CxCliLoginSyncService.getInstance().shareAsync(String.valueOf(apiKeyField.getPassword()), true);
     }
 
     /**
@@ -517,6 +522,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
             updateAssistLinkVisibility();
             // Complete post-authentication setup
             completeAuthenticationSetup(SENSITIVE_SETTINGS_STATE.getRefreshToken());
+            // Sign-in succeeded: give the cx CLI the refresh token, with the server and tenant it belongs to
+            CxCliLoginSyncService.getInstance().shareAsync(SENSITIVE_SETTINGS_STATE.getRefreshToken(), false);
         });
     }
 
@@ -792,6 +799,8 @@ public class GlobalSettingsComponent implements SettingsComponent {
                 // As in VS Code: remove Token Based MCP entries, keep OAuth ones. Issued now so an
                 // install scheduled before logout can't recreate a token entry
                 AiAgent.logoutFromAllAgentsInBackground(LOGGER, "on logout");
+                // Signs the cx CLI out too (cx auth logout), so cx-devassist does not keep the login
+                CxCliLoginSyncService.getInstance().logoutAsync();
             }
             // else: Do nothing (user clicked Cancel)
         });
