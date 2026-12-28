@@ -42,9 +42,9 @@ import java.util.stream.Collectors;
  */
 public enum AiAgent {
 
-    GITHUB_COPILOT("GitHub Copilot", CopilotChatIntegration::new, CopilotMcpTarget::new, "GitHub Copilot", () -> true),
-    JETBRAINS_AI_ASSISTANT("JetBrains AI Assistant", AiAssistantChatIntegration::new, AiAssistantMcpTarget::new,
-            "JetBrains AI Assistant", AiAssistantIntegration::supportsAcp);
+    GITHUB_COPILOT("GitHub Copilot", "GitHub Copilot", CopilotChatIntegration::new, CopilotMcpTarget::new, "GitHub Copilot", () -> true),
+    JETBRAINS_AI_ASSISTANT("JetBrains AI Assistant", "JetBrains AI (AI Assistant / Air)", AiAssistantChatIntegration::new,
+            AiAssistantMcpTarget::new, "JetBrains AI Assistant", AiAssistantIntegration::supportsAcp);
 
     /**
      * Static ranking used to pick a default agent - see {@link #preferenceOrder()}. Declared
@@ -55,6 +55,10 @@ public enum AiAgent {
 
     @Getter
     private final String agentName;
+
+    /** The label of this agent in the settings dropdown only; everywhere else {@link #agentName} is used. */
+    @Getter
+    private final String dropdownLabel;
     private final Supplier<ChatIntegration> chatIntegrationFactory;
     private final Supplier<McpAgentTarget> mcpTargetFactory;
 
@@ -78,9 +82,10 @@ public enum AiAgent {
     /** Id of this agent's latest MCP install/uninstall request; older requests are skipped. */
     private final AtomicLong mcpRequestSeq = new AtomicLong();
 
-    AiAgent(String agentName, Supplier<ChatIntegration> chatIntegrationFactory, Supplier<McpAgentTarget> mcpTargetFactory,
-            String marketplaceSearchQuery, Supplier<Boolean> defaultEligible) {
+    AiAgent(String agentName, String dropdownLabel, Supplier<ChatIntegration> chatIntegrationFactory,
+            Supplier<McpAgentTarget> mcpTargetFactory, String marketplaceSearchQuery, Supplier<Boolean> defaultEligible) {
         this.agentName = agentName;
+        this.dropdownLabel = dropdownLabel;
         this.chatIntegrationFactory = chatIntegrationFactory;
         this.mcpTargetFactory = mcpTargetFactory;
         this.marketplaceSearchQuery = marketplaceSearchQuery;
@@ -99,7 +104,7 @@ public enum AiAgent {
      * @param project the project context; may be {@code null} for a global (non-project-scoped) check
      */
     public boolean isInstalled(@Nullable Project project) {
-        return chatIntegration().isAvailable(project);
+        return chatIntegration().canDeliverPrompt(project);
     }
 
     /**
@@ -566,7 +571,7 @@ public enum AiAgent {
      */
     public static AiAgent fromAgentName(String agentName) {
         for (AiAgent agent : AiAgent.values()) {
-            if (agent.getAgentName().equalsIgnoreCase(agentName)) {
+            if (agent.getAgentName().equalsIgnoreCase(agentName) || agent.getDropdownLabel().equalsIgnoreCase(agentName)) {
                 return agent;
             }
         }

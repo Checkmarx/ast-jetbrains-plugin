@@ -24,7 +24,7 @@ public final class DevAssistFixPrompts {
         try {
             PluginContext pluginContext = PluginContext.getInstance();
             if (pluginContext == null) {
-                return "Checkmarx";
+                return DevAssistConstants.CX_AGENT_NAME;
             }
             if (pluginContext.isDevAssistPlugin()) {
                 String name = pluginContext.getPluginDisplayName();
@@ -32,7 +32,7 @@ public final class DevAssistFixPrompts {
             }
             return DevAssistConstants.CX_AGENT_NAME;
         } catch (Exception e) {
-            return "Checkmarx";
+            return DevAssistConstants.CX_AGENT_NAME;
         }
     }
 

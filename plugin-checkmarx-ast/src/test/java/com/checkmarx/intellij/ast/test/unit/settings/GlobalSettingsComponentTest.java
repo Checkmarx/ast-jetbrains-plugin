@@ -2,6 +2,7 @@ package com.checkmarx.intellij.ast.test.unit.settings;
 
 import com.checkmarx.intellij.ast.settings.GlobalSettingsComponent;
 import com.checkmarx.intellij.devassist.aiagents.AiAgentResolution;
+import com.checkmarx.intellij.devassist.cxcli.CxCliLoginSyncService;
 import com.checkmarx.intellij.common.components.CxLinkLabel;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
@@ -1401,6 +1402,8 @@ class GlobalSettingsComponentTest {
         JButton logoutBtn = (JButton) getFieldValue(component, "logoutButton");
         invokePrivate(component, "addLogoutListener", new Class[]{});
         com.intellij.openapi.application.Application mockApp = mock(com.intellij.openapi.application.Application.class);
+        CxCliLoginSyncService cxCliSync = mock(CxCliLoginSyncService.class);
+        when(mockApp.getService(CxCliLoginSyncService.class)).thenReturn(cxCliSync);
 
         try (MockedStatic<Bundle> bundleMock = mockStatic(Bundle.class);
              MockedConstruction<GlobalSettingsSensitiveState> ignored =

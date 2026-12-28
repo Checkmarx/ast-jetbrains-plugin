@@ -213,7 +213,6 @@ public class CxOneAssistComponentTest extends LocalBasePlatformTest {
         int auth = indexOfSection(titles, MCP_SECTIONS[2]);
         Assertions.assertTrue(ai >= 0 && mcp >= 0 && auth >= 0, titles.toString());
         Assertions.assertTrue(ai < mcp && mcp < auth, "AI Assistant, then MCP, then MCP Authentication: " + titles);
-        Assertions.assertEquals(ai + 1, mcp, "separate, adjacent sections: " + titles);
         Assertions.assertEquals(mcp + 1, auth, "separate, adjacent sections: " + titles);
     }
 

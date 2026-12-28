@@ -333,12 +333,15 @@ public final class McpSettingsInjector {
                                                 @Nullable Object entry) throws IOException {
         Map<String, Object> updated = servers(config.root, config.rootKey);
         Map<String, Object> installed = servers(config.diskRoot, config.rootKey);
-        if (Objects.equals(updated.get(key), entry) && Objects.equals(installed.get(key), entry)) {
+        List<String> legacyKeys = ownLegacyKeys(updated);
+        if (Objects.equals(updated.get(key), entry) && Objects.equals(installed.get(key), entry)
+                && legacyKeys.isEmpty() && ownLegacyKeys(installed).isEmpty()) {
             warnIfCredentialLeftInEditor(path, config);
             return false;
         }
 
         Map<String, Object> result = new LinkedHashMap<>(updated);
+        result.keySet().removeAll(legacyKeys);
         if (entry == null) {
             result.remove(key);
         } else {
@@ -427,7 +430,11 @@ public final class McpSettingsInjector {
             }
             LOG.warn(e.getMessage() + "; removing the Checkmarx entry from the file on disk instead");
             Map<String, Object> disk = readDiskConfig(path, rootKey);
-            Set<String> removedValues = credentialValues(servers(disk, rootKey).get(getMCPServerKey()));
+            Map<String, Object> diskServers = servers(disk, rootKey);
+            Set<String> removedValues = credentialValues(diskServers.get(getMCPServerKey()));
+            for (String legacyKey : legacyServerKeys()) {
+                removedValues.addAll(credentialValues(diskServers.get(legacyKey)));
+            }
             boolean credentialLeft = mayHoldCredentialValues(unsaved, removedValues);
             return new LoadedConfig(rootKey, disk, readDiskConfig(path, rootKey), null,
                     credentialLeft ? unsaved : null, removedValues);
@@ -645,6 +652,12 @@ public final class McpSettingsInjector {
     static final String CHECKMARX_PLUGIN_ID = "com.checkmarx.checkmarx-ast-jetbrains-plugin";
     static final String DEVASSIST_PLUGIN_ID = "com.checkmarx.devassist-jetbrains-plugin";
     static final String DEVASSIST_SERVER_KEY = "Checkmarx Developer Assist";
+    /** The Checkmarx One Assist server name, as the remediation prompts refer to it. */
+    static final String CHECKMARX_SERVER_KEY = "Checkmarx One Assist";
+    /** The name this plugin wrote before the rename; renamed or removed on every write. */
+    static final String LEGACY_CHECKMARX_SERVER_KEY = "Checkmarx";
+    /** Only a Checkmarx entry whose URL has this path is ours; the cx-devassist plugin's "Checkmarx" bridge is not. */
+    static final String CHECKMARX_MCP_URL_MARKER = "/api/security-mcp/mcp";
 
     /**
      * The mcp.json server name for this product, decided by the plugin that loaded this class, so
@@ -656,10 +669,59 @@ public final class McpSettingsInjector {
             return DEVASSIST_SERVER_KEY;
         }
         if (CHECKMARX_PLUGIN_ID.equals(owner)) {
-            return Constants.TOOL_WINDOW_ID;
+            return CHECKMARX_SERVER_KEY;
         }
         String name = Utils.getPluginDisplayName(); // no plugin registry, e.g. plain unit tests
-        return name != null && !name.isBlank() ? name : Constants.TOOL_WINDOW_ID;
+        return name != null && !name.isBlank() && !Constants.TOOL_WINDOW_ID.equals(name) ? name : CHECKMARX_SERVER_KEY;
+    }
+
+    /** The legacy names this product may have written: only the Checkmarx plugin ever used the old name. */
+    private static List<String> legacyServerKeys() {
+        return CHECKMARX_SERVER_KEY.equals(getMCPServerKey())
+                ? Collections.singletonList(LEGACY_CHECKMARX_SERVER_KEY)
+                : Collections.emptyList();
+    }
+
+    /** The legacy keys in this server map that hold one of our entries (URL on the Checkmarx MCP endpoint). */
+    private static List<String> ownLegacyKeys(Map<String, Object> servers) {
+        List<String> keys = new ArrayList<>();
+        for (String key : legacyServerKeys()) {
+            Object entry = servers.get(key);
+            if (entry != null && String.valueOf(entry).contains(CHECKMARX_MCP_URL_MARKER)) {
+                keys.add(key);
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * Renames this plugin's pre-rename entry to the current name in the Copilot and AI Assistant configs. An entry
+     * already under the current name wins. Never throws: a config that can't be read is left alone.
+     */
+    public static void migrateLegacyServerNames() {
+        if (legacyServerKeys().isEmpty()) {
+            return;
+        }
+        migrateLegacyEntry(resolveCopilotMcpConfigPath(), "servers");
+        migrateLegacyEntry(resolveAiAssistantMcpConfigPath(), "mcpServers");
+    }
+
+    private static void migrateLegacyEntry(Path path, String rootKey) {
+        try {
+            LoadedConfig config = readConfig(path, rootKey);
+            Map<String, Object> servers = servers(config.root, rootKey);
+            List<String> legacyKeys = ownLegacyKeys(servers);
+            if (legacyKeys.isEmpty()) {
+                return;
+            }
+            Object current = servers.get(CHECKMARX_SERVER_KEY);
+            Object entry = current != null ? current : servers.get(legacyKeys.get(0));
+            if (updateCheckmarxEntry(path, config, CHECKMARX_SERVER_KEY, entry)) {
+                LOG.info("Renamed the legacy Checkmarx MCP entry to \"" + CHECKMARX_SERVER_KEY + "\" in " + path);
+            }
+        } catch (Exception e) {
+            LOG.warn("Could not rename the legacy Checkmarx MCP entry in " + path, e);
+        }
     }
 
     private static @Nullable String owningPluginId() {

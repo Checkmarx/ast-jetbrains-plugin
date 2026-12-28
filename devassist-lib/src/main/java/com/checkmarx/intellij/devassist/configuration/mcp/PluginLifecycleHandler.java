@@ -5,6 +5,8 @@ import com.checkmarx.intellij.common.settings.GlobalSettingsState;
 import com.checkmarx.intellij.common.resources.Bundle;
 import com.checkmarx.intellij.common.resources.Resource;
 import com.checkmarx.intellij.devassist.aiagents.AiAgent;
+import com.checkmarx.intellij.devassist.selfhealing.JetBrainsOnboardingWriter;
+import com.checkmarx.intellij.devassist.selfhealing.SelfHealingSyncService;
 import com.intellij.ide.plugins.DynamicPluginListener;
 import com.intellij.ide.plugins.IdeaPluginDescriptor;
 import com.intellij.openapi.application.ApplicationManager;
@@ -53,6 +55,9 @@ public final class PluginLifecycleHandler implements DynamicPluginListener {
                 settingsState.setValidationInProgress(false);
                 settingsState.setValidationMessage(Bundle.message(Resource.LOGOUT_SUCCESS));
                 LOG.debug("Checkmarx authentication session cleared during plugin uninstallation");
+                // Signed out now: leave the JetBrains onboarding file saying Self-Healing and every scanner are OFF.
+                // Written directly: the sync service is being unloaded together with this plugin.
+                JetBrainsOnboardingWriter.write(SelfHealingSyncService.computeValues(settingsState));
             }
 
             GlobalSettingsSensitiveState sensitiveState = GlobalSettingsSensitiveState.getInstance();

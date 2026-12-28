@@ -111,6 +111,14 @@ public final class TelemetryEventFactory {
                 .eventAttribute(ATTR_REMEDIATION_MODE, REMEDIATION_MODE_DEV_ASSIST);
     }
 
+    public static TelemetryEvent.TelemetryEventBuilder settingsChangeEvent(String eventType, String subType,
+                                                                          String aiProvider) {
+        return TelemetryEvent.builder()
+                .eventType(eventType)
+                .subType(subType)
+                .aiProvider(aiProvider);
+    }
+
     public static TelemetryEvent.TelemetryEventBuilder clickEvent(String subType, String engine, String severity,
                                                                  String aiProvider, String vulnerabilityId,
                                                                  String repoUrl) {

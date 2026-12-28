@@ -949,10 +949,14 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
                 Assertions.assertFalse(control.isEnabled(), name + " is disabled");
             }
             int ai = sectionIndex(comp, "AI Assistant");
+            int healing = sectionIndex(comp, "Self-Healing");
+            int plugin = sectionIndex(comp, "Dev Assist Plugin");
             int mcp = sectionIndex(comp, "MCP");
             int auth = sectionIndex(comp, "MCP Authentication");
-            Assertions.assertTrue(ai > 0 && mcp == ai + 1 && auth == mcp + 1,
-                    "scanners first, then AI Assistant, MCP, MCP Authentication: " + ai + "," + mcp + "," + auth);
+            Assertions.assertTrue(ai > 0 && healing == ai + 1 && plugin == healing + 1
+                            && mcp == plugin + 1 && auth == mcp + 1,
+                    "scanners first, then AI Assistant, Self-Healing, Dev Assist Plugin, MCP, MCP Authentication: "
+                            + ai + "," + healing + "," + plugin + "," + mcp + "," + auth);
 
             JComboBox<?> agent = (JComboBox<?>) field(comp, "aiAgentCombo");
             JComboBox<?> authMode = (JComboBox<?>) field(comp, "mcpAuthModeCombo");
@@ -960,7 +964,7 @@ public class RealtimeScannersSettingsComponentIntTest extends LocalBasePlatformT
             agent.setSelectedItem("GitHub Copilot");
             Assertions.assertTrue(authMode.isEnabled(), "Copilot offers both modes");
             Assertions.assertEquals(2, authMode.getItemCount());
-            agent.setSelectedItem("JetBrains AI Assistant");
+            agent.setSelectedItem("JetBrains AI (AI Assistant / Air) - Claude");
             Assertions.assertFalse(authMode.isEnabled(), "AI Assistant is locked");
             Assertions.assertEquals(1, authMode.getSelectedIndex(), "locked on Token Based");
             Assertions.assertTrue(((JComponent) field(comp, "mcpAuthModeHint")).isVisible(), "with an explanation");
