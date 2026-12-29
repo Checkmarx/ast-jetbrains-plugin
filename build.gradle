@@ -99,6 +99,13 @@ subprojects {
         // Video Recording
         testImplementation('com.automation-remarks:video-recorder-junit5:2.0') {
             exclude group: 'log4j', module: 'log4j'
+            // Pulls commons-lang3 3.8.1 (vulnerable); the wrapper provides 3.21.0
+            exclude group: 'org.apache.commons', module: 'commons-lang3'
+        }
+        constraints {
+            implementation('org.apache.commons:commons-lang3:3.21.0') {
+                because 'video-recorder-junit5 brings commons-lang3 3.8.1 (vulnerable)'
+            }
         }
         testImplementation "org.apache.logging.log4j:log4j-api:${log4jVersion}"
         testImplementation "org.apache.logging.log4j:log4j-core:${log4jVersion}"
